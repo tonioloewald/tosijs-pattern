@@ -15,7 +15,7 @@
     }
   },
   "sideEffects": false,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "homepage": "https://pattern.tosijs.net",
   "bugs": {
     "url": "https://github.com/tonioloewald/tosijs-pattern/issues"
@@ -41,7 +41,9 @@
     "!src/docs",
     "CHANGELOG.md",
     "llms.txt",
-    "README.md"
+    "README.md",
+    "LICENSE-CONTENT",
+    "LICENSE-LOGOS"
   ],
   "scripts": {
     "test": "bun test",

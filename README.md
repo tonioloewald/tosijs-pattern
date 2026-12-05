@@ -185,3 +185,11 @@ by measuring how well people and models read and write them. Since then: look-be
 (`ifPrecededBy`, `wordBoundary()`), which lifts that to 84%. Next: linear search everywhere, a
 code-editing mode and CLI.
 [CLAUDE.md](https://github.com/tonioloewald/tosijs-pattern/blob/main/CLAUDE.md) has the plan.
+
+## Licence
+
+Code is [Apache-2.0](LICENSE). Documentation, images, icons, models and other content,
+including the code samples in the docs, are [CC0 1.0](LICENSE-CONTENT): public domain,
+no attribution needed. The exception is the logos: they are [CC BY 4.0](LICENSE-LOGOS),
+so use them freely, but credit them. Third-party material keeps its own licence (see the
+acknowledgements). What you make with it is yours.

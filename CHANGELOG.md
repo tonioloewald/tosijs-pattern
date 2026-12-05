@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Licence
+
+- Licence: Apache-2.0 for the code, CC0 1.0 for docs and other content, CC BY 4.0 for the logo
+  (`LICENSE`, `LICENSE-CONTENT`, `LICENSE-LOGOS`; practices/licensing.md). Licence: Apache-2.0
+  from this version; earlier versions remain MIT. (None reached npm; the repository was MIT
+  until this change, and code from before it stays available under MIT.)
+
 ### Added
 
 - Look-behind: `ifPrecededBy(p)`, `ifNotPrecededBy(p)` (regex `(?<=p)`, `(?<!p)`) and
