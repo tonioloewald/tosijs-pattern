@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Look-behind: `ifPrecededBy(p)`, `ifNotPrecededBy(p)` (regex `(?<=p)`, `(?<!p)`) and
+  `wordBoundary()` (`\b`). `p` must always match the same number of characters: the check looks
+  back exactly that far, once, so its cost is set by the pattern and never by the text. That is
+  what keeps look-behind from being a new ReDoS surface: the builder, `fromJSON` and the
+  first-use check all refuse a look-behind whose length varies, saying what to write. Two new
+  node kinds, `precededBy` and `notPrecededBy`.
+- `fromRegex()` translates `\b`, `\B`, `^` with the `m` flag, and fixed-length lookbehind
+  (`(?<=^|,)` as one check per option). Over tjs-lang's source 84% of regexes now translate (from
+  70%), 64% of a large `node_modules` (from 53%), and none disagree with its regex
+  (`reports/from-regex-2026-12-05.md`). The refusal codes `word-boundary` and
+  `multiline-start` are gone.
+
 ## [0.1.0] - 2026-11-03
 
 The first release. Reviewed before the tag: `reviews/0.1.0-pre-release.md` (its blocker and

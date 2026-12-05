@@ -14,6 +14,7 @@
  * not discovered by them.
  */
 import type { Node } from './nodes'
+import { fixedWidth } from './nodes'
 import { inRanges } from './chars'
 import { describe as describeNode } from './describe'
 
@@ -138,6 +139,20 @@ function hasText(ctx: Context, text: string, pos: number): boolean {
 }
 
 const isDigit = (c: number) => c >= 48 && c <= 57
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
+
+/** A look-behind's width, worked out once per node. */
+const widths = new WeakMap<Node, number>()
+function widthOf(item: Node): number {
+  let w = widths.get(item)
+  if (w === undefined) {
+    const f = fixedWidth(item)
+    if (f === null) throw new Error('a look-behind must have one fixed length') // refused before the engine runs
+    widths.set(item, (w = f))
+  }
+  return w
+}
 
 export function match(node: Node, ctx: Context, pos: number): Hit | null {
   step(ctx)
@@ -244,6 +259,30 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       return h
         ? fail(ctx, pos, `not ${expectation(node.item)}`)
         : { end: pos, caps: null, value: '' }
+    }
+    case 'precededBy':
+    case 'notPrecededBy': {
+      // Look back a FIXED distance, once: the item's width in code points (the builder, fromJSON
+      // and the first-use check refuse a look-behind whose width varies). So the check's work is
+      // the item's, never a scan of the text before. Not enough text before: it is not there.
+      const width = widthOf(node.item)
+      let from = pos < width ? -1 : pos // fewer units than code points needed: cannot be there
+      for (let k = 0; k < width && from >= 0; k++) {
+        step(ctx)
+        if (from === 0) from = -1
+        else from -= from >= 2 && isLow(input.charCodeAt(from - 1)) && isHigh(input.charCodeAt(from - 2)) ? 2 : 1
+      }
+      let seen = false
+      if (from >= 0) {
+        ctx.quiet++
+        const h = match(node.item, ctx, from)
+        ctx.quiet--
+        seen = !!h && h.end === pos
+      }
+      const want = node.kind === 'precededBy'
+      return seen === want
+        ? { end: pos, caps: null, value: '' }
+        : fail(ctx, pos, `a position ${want ? '' : 'not '}after ${expectation(node.item)}`)
     }
     case 'capture': {
       const h = match(node.item, ctx, pos)

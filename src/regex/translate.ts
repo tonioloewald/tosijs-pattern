@@ -26,7 +26,8 @@
  */
 import type { Node, Ranges } from '../nodes'
 import { complement, intersect, union, sameRanges, rangeString } from '../chars'
-import { Pattern, NOUNS } from '../pattern'
+import { Pattern, NOUNS, WORD_BOUNDARY } from '../pattern'
+import { fixedWidth } from '../nodes'
 import { parseRegex, RegexRefusal, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -49,6 +50,12 @@ interface Next {
   chars: Ranges
   end: boolean
   always: boolean
+  /**
+   * The rest begins with `\b` (or `\B`): which characters may follow depends on the one BEFORE,
+   * which only the item ahead of it knows (see `afterItem`). `word` is the set \b looks at, `k`
+   * what follows the boundary.
+   */
+  boundary?: { word: Ranges; negated: boolean; k: Next }
 }
 
 const ALL: Ranges = [[0, 0x10ffff]]
@@ -104,18 +111,41 @@ function first(n: RNode, k: Next): Next {
     }
     case 'capture':
       return first(n.item, k)
+    case 'boundary':
+      return { chars: k.chars, end: k.end, always: false, boundary: { word: (n.item as { ranges: Ranges }).ranges, negated: n.negated, k } }
     case 'look': {
+      // A lookbehind constrains what came BEFORE, so it says nothing about what follows.
+      if (n.behind) return { chars: k.chars, end: k.end, always: false }
       // The rest must match here too, so it starts with no more than k does; a positive
       // lookahead also requires the next character to start its own item.
-      if (n.negative) return { ...k, always: false }
+      if (n.negative) return { chars: k.chars, end: k.end, always: false }
       const f = first(n.item, ACCEPT)
       return { chars: intersect(k.chars, f.chars), end: k.end && f.end, always: false }
     }
     case 'start':
-      return { ...k, always: false }
+      return { chars: k.chars, end: k.end, always: false }
     case 'end':
       return { chars: [], end: k.end, always: false }
   }
+}
+
+/**
+ * What may follow a repeated one-character `item` when the rest begins with a word boundary:
+ * the character before the boundary is then one of the item's, so for `\w+\b` only a non-word
+ * character (or the end) can follow, and giving a character back could never help. Otherwise k.
+ */
+function afterItem(rep: Extract<RNode, { t: 'repeat' }>, k: Next): Next {
+  const b = k.boundary
+  const item = rep.item
+  // At least one: with none, the character before is not the item's (`\w*\b(?=\w)` can match empty).
+  if (!b || item.t !== 'set' || rep.min < 1) return k
+  const inside = sameRanges(intersect(item.ranges, b.word), item.ranges)
+  const outside = !intersect(item.ranges, b.word).length
+  if (!inside && !outside) return k
+  // After a word character, \b needs a non-word one next (\B a word one); after a non-word, the reverse.
+  const wantWord = inside === b.negated
+  const chars = wantWord ? intersect(b.k.chars, b.word) : intersect(b.k.chars, complement(b.word))
+  return { chars, end: b.k.end && !wantWord, always: false }
 }
 
 const join = (a: Next, b: Next): Next => ({
@@ -149,11 +179,38 @@ class Translator {
       case 'look': {
         // A JavaScript lookahead is atomic: its first success is final, as in Pattern.
         const item = this.translate(n.item, ACCEPT, inList, true)
-        return n.negative ? { kind: 'notFollowedBy', item: stripCaptures(item) } : { kind: 'followedBy', item }
+        if (!n.behind)
+          return n.negative ? { kind: 'notFollowedBy', item: stripCaptures(item) } : { kind: 'followedBy', item }
+        // A lookbehind of ONE fixed width is exact: every way it could match starts that far back,
+        // and since every choice inside has the same width, the first success is as good as any.
+        // One of varying width would need a scan back, which Pattern does not do (it is the
+        // ReDoS surface this library exists to avoid).
+        // `(?<=^|,)`: each option its own fixed-width check (preceded by one of them, or by none).
+        if (fixedWidth(item) === null && n.item.t === 'alt') {
+          const each = n.item.options.map((o) => {
+            const it = stripCaptures(this.translate(o, ACCEPT, inList, true))
+            if (fixedWidth(it) === null)
+              throw new RegexRefusal('lookbehind', o.at, 'this lookbehind option can match text of different lengths, and Pattern looks back only a set distance', 'Make it one length (\\d{3}, not \\d+)')
+            return { kind: n.negative ? 'notPrecededBy' : 'precededBy', item: it } as Node
+          })
+          return n.negative ? { kind: 'sequence', items: each } : { kind: 'oneOf', options: each }
+        }
+        if (fixedWidth(item) === null)
+          throw new RegexRefusal('lookbehind', n.at, 'this lookbehind can match text of different lengths, and Pattern looks back only a set distance', 'Make it one length (\\d{3}, not \\d+), or, for a search, begin with pattern.startAfter(x)')
+        return { kind: n.negative ? 'notPrecededBy' : 'precededBy', item: stripCaptures(item) }
+      }
+      case 'boundary': {
+        const w = this.set(n.item as Extract<RNode, { t: 'set' }>)
+        if (!n.negated && w === NOUNS.wordChar) return WORD_BOUNDARY
+        const side = (before: boolean, after: boolean): Node => ({
+          kind: 'sequence',
+          items: [{ kind: before ? 'precededBy' : 'notPrecededBy', item: w }, { kind: after ? 'followedBy' : 'notFollowedBy', item: w }],
+        })
+        return { kind: 'oneOf', options: n.negated ? [side(true, true), side(false, false)] : [side(true, false), side(false, true)] }
       }
       case 'capture': {
         if (inLook)
-          throw new RegexRefusal('capture-in-lookahead', n.at, `group ${n.name} captures inside a lookahead, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
+          throw new RegexRefusal('capture-in-lookahead', n.at, `group ${n.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
         if (inList)
           throw new RegexRefusal('capture-in-repetition', n.at, `group ${n.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
         return { kind: 'capture', name: n.name, item: this.translate(n.item, k, inList, inLook) }
@@ -258,8 +315,9 @@ class Translator {
     return { kind: 'oneOf', options }
   }
 
-  repetition(n: Extract<RNode, { t: 'repeat' }>, k: Next, inList: boolean, inLook: boolean): Node {
+  repetition(n: Extract<RNode, { t: 'repeat' }>, after: Next, inList: boolean, inLook: boolean): Node {
     const { min, max } = n
+    const k = afterItem(n, after)
     if (max === 0) return EMPTY
     if (n.lazy) {
       if (k.always) {
@@ -335,6 +393,8 @@ function stripCaptures(n: Node): Node {
     case 'repeat':
     case 'followedBy':
     case 'notFollowedBy':
+    case 'precededBy':
+    case 'notPrecededBy':
     case 'until':
     case 'describedAs':
       return { ...n, item: stripCaptures(n.item) }

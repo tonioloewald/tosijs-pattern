@@ -6,7 +6,7 @@
  * or in the engine. What comes back is a `Pattern` built only from validated data.
  */
 import type { Node, Ranges } from './nodes'
-import { KINDS } from './nodes'
+import { KINDS, fixedWidth } from './nodes'
 import { normalize, isIdentifier } from './chars'
 import { Pattern, PatternError } from './pattern'
 
@@ -87,6 +87,14 @@ function node(x: unknown, at: string, depth: number): Node {
     case 'notFollowedBy':
     case 'until':
       return { kind, item: child('item') }
+    case 'precededBy':
+    case 'notPrecededBy': {
+      // Hostile JSON must not get a look-behind that scans: it looks back a set distance or not at all.
+      const item = child('item')
+      if (fixedWidth(item) === null)
+        throw new PatternError(`${at}.item: a look-behind must always match the same number of characters (it looks back a set distance), and this one varies`)
+      return { kind, item }
+    }
     case 'startAt':
       return o.after === true ? { kind, item: child('item'), after: true } : { kind, item: child('item') }
     case 'capture': {

@@ -60,11 +60,14 @@ next character literal. There are no class escapes inside it: name the noun inst
 
 | Method | Matches | Regex |
 | --- | --- | --- |
-| `startAt(p)`, `startAfter(p)` | a pattern's FIRST step: skip to the first `p` (or past it). The skipped text is consumed but not matched, so the match, its text and value begin there. With `findAll`, `pattern.startAfter('$').number()` finds each number after a `$`, without the `$` | `(?<=\$)` for searching, roughly |
+| `startAt(p)`, `startAfter(p)` | a pattern's FIRST step: skip to the first `p` (or past it). The skipped text is consumed but not matched, so the match, its text and value begin there. With `findAll`, `pattern.startAfter('$').number()` finds each number after a `$`, without the `$` | `.*?` then `x`, roughly |
 | `start()`, `end()` | the start or end of the input | `^`, `$` |
 | `lineStart()`, `lineEnd()` | the start or end of a line, where a line break is `\r\n`, `\n` or `\r` (the same as `lineBreak()`), so a file's lines are the same whichever convention wrote it | `^`, `$` with `m`, nearly: a regex also breaks lines inside `\r\n` and at `\u2028`/`\u2029` |
 | `ifFollowedBy(p)` | if `p` comes next | `(?=p)` |
 | `ifNotFollowedBy(p)` | if `p` does not come next | `(?!p)` |
+| `ifPrecededBy(p)` | if `p` comes just before. `p` must always be the same length (`'$'`, `pattern.digits(3)`, not `pattern.digits()`): it looks back that far, once, so its cost is the pattern's, never the text's. At the start of the input nothing precedes; `find(s, { from })` sees the text before `from` | `(?<=p)` |
+| `ifNotPrecededBy(p)` | if `p` does not come just before (same rule) | `(?<!p)` |
+| `wordBoundary()` | where a word starts or ends: a word character on one side and not the other | `\b` |
 
 ## Combining
 
@@ -156,5 +159,5 @@ result or a match. `{name}` in a replacement template inserts the text (so `$3.5
 `3.50`, and a `quoted` capture keeps its quotes); a replacement function sees both.
 
 A capture that would be silently lost is an error that says what to write instead: inside a
-repetition nobody captures, inside `ifFollowedBy`/`ifNotFollowedBy`/`until`'s stopping point,
+repetition nobody captures, inside `ifFollowedBy`/`ifNotFollowedBy`/`ifPrecededBy`/`ifNotPrecededBy`/`until`'s stopping point,
 or a name used twice where the second would overwrite the first (`oneOf` options may share one).

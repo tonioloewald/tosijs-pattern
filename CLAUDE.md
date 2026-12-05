@@ -64,7 +64,7 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
 ## Commands
 
 ```sh
-bun test                                   # the suite (198 tests)
+bun test                                   # the suite (256 tests)
 bunx tsc --noEmit                          # typecheck
 bun scripts/run-examples.ts README.md docs-src/*.md   # run every live example (stub preview)
 bun bin/site.ts --build                    # build the doc site (docs/) and the library (dist/)
@@ -109,15 +109,19 @@ Built and verified:
   `pattern.start().digits(3).text('-').digits(4).end()`. Never write free-function vocabulary
   (`sequence(…)`, `oneOrMore(digit)`) in code, docs or messages; it was removed. Nouns
   (`digit()`/`digits(n?, max?)`, `charIn`/`charsIn`, …), verbs (`oneOf`, `optional`,
-  `oneOrMore`, `zeroOrMore`, `repeat`, `group`, `ifFollowedBy`, …), naming (`.as(name)` on the
+  `oneOrMore`, `zeroOrMore`, `repeat`, `group`, `ifFollowedBy`, `ifPrecededBy`, `wordBoundary`, …), naming (`.as(name)` on the
   step before, `.describedAs` on the whole), structure (`until`, `quoted`, `balanced`, `listOf`,
   `number()`, `integer()`). No `then` (it would make patterns thenables).
 - Operations: `matches`, `parse` (with line/column errors), `find`, `findAll`, `occursIn`,
   `replaceFirst`, `replaceAll`, `split`, `describe`, `toCode`, `toJSON` / `fromJSON`.
 - `fromRegex()`: translates where it can prove equivalence, refuses the rest with a coded reason.
-  67% of tjs-lang's regexes translate (53% of a large `node_modules`), every one agreeing with its
-  regex on generated inputs; the check was mutation-checked (`reports/from-regex-2026-11-03.md`).
-- 198 tests. A guard test fails if a node kind is missing from the engine, `describe`,
+  84% of tjs-lang's regexes translate (64% of a large `node_modules`), every one agreeing with its
+  regex on generated inputs; the check was mutation-checked (`reports/from-regex-2026-11-03.md`,
+  `reports/from-regex-2026-12-05.md`).
+- **Look-behind (2026-12-05, #3766)**: `ifPrecededBy`/`ifNotPrecededBy`/`wordBoundary()`. Fixed
+  length only, refused otherwise at every entry point, so a check costs a constant of the
+  pattern and searches stay linear (DECISIONS.md; work-counting tests, mutation-checked).
+- 256 tests. A guard test fails if a node kind is missing from the engine, `describe`,
   `fromJSON` or `toCode`; every `toCode()` output is run and must rebuild the same pattern (and,
   for `fromRegex` output, agree with the regex). The semantics tests were mutation-checked: making repetition give back, or `oneOf`
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a
@@ -135,10 +139,9 @@ Not done: everything under "Work, in order".
 
 Each is (or should be) a card on the Virta board, project `tosijs-pattern`.
 
-1. **The translator, `fromRegex()`: built (#3748).** Report: `reports/from-regex-2026-11-03.md`.
-   Next, by measured value: (a) **look-behind** (`\b`, multiline `^`, lookbehind) is 21-26% of
-   all regexes and the largest refusal; a `precededBy` node would recover most of it, and is the
-   OWNER's decision (a new node kind); (b) recognise structure where backtracking stood in for it
+1. **The translator, `fromRegex()`: built (#3748).** Next, by measured value: (a) look-behind
+   is DONE (2026-12-05); what it uncovered is mostly `alternation-backtracks`, so (c) below
+   moved up; (b) recognise structure where backtracking stood in for it
    (`"(?:[^"\\]|\\.)*"` → `quoted`, `[^,]*(?:,[^,]*)*` → `listOf`), which also makes the
    output read better; (c) provably-safe reordering of overlapping alternations; (d) the third
    corpus, regexes models write (#3749).

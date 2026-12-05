@@ -61,6 +61,8 @@ show(preview, {
 | `yes\|no` | `pattern.oneOf('yes', 'no')` |
 | `(?<year>\d{4})` | `pattern.digits(4).as('year')` |
 | `(?!_)` | `pattern.ifNotFollowedBy('_')` |
+| `(?<=\$)\d+` | `pattern.ifPrecededBy('$').digits()` |
+| `\bcat\b` | `pattern.wordBoundary().text('cat').wordBoundary()` |
 | `.*?-->` | `pattern.until('-->')` |
 | `^…$` | `pattern.start()….end()` |
 
@@ -179,6 +181,7 @@ where).
 translates a regex where it can prove the pattern equivalent and refuses it, with the reason,
 where it cannot (two thirds of tjs-lang's own regexes translate; see
 [From regex](https://pattern.tosijs.net/from-regex/)). It is 0.x: names may still change, settled
-by measuring how well people and models read and write them. Next: `\b` and multiline `^`
-(the largest remaining refusals), linear search everywhere, a code-editing mode and CLI.
+by measuring how well people and models read and write them. Since then: look-behind
+(`ifPrecededBy`, `wordBoundary()`), which lifts that to 84%. Next: linear search everywhere, a
+code-editing mode and CLI.
 [CLAUDE.md](https://github.com/tonioloewald/tosijs-pattern/blob/main/CLAUDE.md) has the plan.

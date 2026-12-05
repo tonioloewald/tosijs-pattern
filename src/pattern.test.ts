@@ -627,6 +627,8 @@ const SAMPLES: Record<Kind, Node> = {
   repeat: { kind: 'repeat', item: lit, min: 1, max: null },
   followedBy: { kind: 'followedBy', item: lit },
   notFollowedBy: { kind: 'notFollowedBy', item: lit },
+  precededBy: { kind: 'precededBy', item: lit },
+  notPrecededBy: { kind: 'notPrecededBy', item: lit },
   capture: { kind: 'capture', name: 'x', item: lit },
   describedAs: { kind: 'describedAs', label: 'an a', item: lit },
   start: { kind: 'start' },
@@ -662,4 +664,102 @@ group('every node kind is handled in all five places', () => {
       for (const input of ['', 'a', 'aa,a', '"a"', '(a)', '-1.5', 'x\n'])
         expect([input, back.find(input)?.text]).toEqual([input, p.find(input)?.text])
     })
+})
+
+/**
+ * The steps a findAll-shaped search takes: its work, counted (never timed). Capped, so a
+ * quadratic regression fails fast with PatternBudgetError instead of hanging the suite.
+ */
+function searchSteps(p: Pattern, s: string): number {
+  const ctx = context(s, 20_000_000)
+  for (let at = 0; at <= s.length; ) {
+    const h = match(p.node, ctx, at)
+    at = h && h.end > at ? h.end : at + 1
+  }
+  return ctx.steps
+}
+
+group('look-behind: a set distance back, so never a new ReDoS surface', () => {
+  it('ifPrecededBy / ifNotPrecededBy match what comes just before, consuming nothing', () => {
+    const dollars = pattern.ifPrecededBy('$').number()
+    expect(dollars.findAll('$3.50, 4, $12').map((m) => m.text)).toEqual(['3.50', '12'])
+    expect(pattern.ifNotPrecededBy('\\').text('"').findAll('a"b\\"c"').map((m) => m.start)).toEqual([1, 6])
+    expect(dollars.describe()).toBe('(if preceded by "$"), then a number')
+  })
+
+  it('abutting matches work, which startAfter (it consumes its target) cannot do', () => {
+    expect(pattern.ifPrecededBy('a').text('a').findAll('aaaa').map((m) => m.start)).toEqual([1, 2, 3])
+  })
+
+  it('at the start of the input nothing precedes; find from an offset sees the text before it', () => {
+    expect(pattern.ifPrecededBy('a').text('b').matches('b')).toBe(false)
+    expect(pattern.ifNotPrecededBy('a').text('b').matches('b')).toBe(true)
+    expect(pattern.ifPrecededBy('a').text('b').find('ab', { from: 1 })?.start).toBe(1)
+  })
+
+  it('counts characters, not UTF-16 units: an emoji before is one character', () => {
+    expect(pattern.ifPrecededBy('😀').text('x').find('a😀x')?.start).toBe(3)
+    expect(pattern.ifPrecededBy(pattern.anyChar()).text('x').find('😀x')?.start).toBe(2)
+    expect(pattern.ifPrecededBy(pattern.anyChars(2)).text('x').find('😀x')).toBeNull()
+    expect(pattern.ifPrecededBy(pattern.text('a').anyChar()).text('x').find('a😀x')?.start).toBe(3)
+  })
+
+  it('a look-behind of varying length is refused where it is written, saying what to write', () => {
+    expect(() => pattern.ifPrecededBy(pattern.digits())).toThrow(/ifPrecededBy\(\): .*set distance.*one or more digits varies.*digits\(3\)/)
+    expect(() => pattern.ifNotPrecededBy(pattern.oneOf('a', 'bc'))).toThrow(/ifNotPrecededBy\(\)/)
+    // Nothing inside may scan either: a lookahead within one must be fixed too.
+    expect(() => pattern.ifPrecededBy(pattern.text('a').ifFollowedBy(pattern.until(';')))).toThrow(/set distance/)
+    expect(() => pattern.ifPrecededBy(pattern.digits(2, 3))).toThrow(/set distance/)
+    expect(() => pattern.ifPrecededBy(pattern.text('a').ifFollowedBy(pattern.digits(2)))).not.toThrow()
+  })
+
+  it('fromJSON refuses one too (untrusted JSON cannot get a scanning look-behind), with the path', () => {
+    const bad = { kind: 'sequence', items: [{ kind: 'precededBy', item: { kind: 'repeat', item: { kind: 'anyChar' }, min: 0, max: null } }, { kind: 'literal', text: 'x' }] }
+    expect(() => fromJSON(bad)).toThrow(/\$\.items\[0\]\.item: a look-behind must always match the same number of characters/)
+    // A pattern built from raw nodes is checked on first use.
+    const raw = new (pattern.constructor as new (n: Node) => Pattern)(bad as Node)
+    expect(() => raw.find('ax')).toThrow(/set distance/)
+  })
+
+  it('a capture inside one is an error: it keeps nothing', () => {
+    expect(() => pattern.ifPrecededBy(pattern.digit().as('d')).letter().find('1a')).toThrow(/nothing to capture/)
+  })
+
+  it('a search stays linear: the work per character does not grow with the text', () => {
+    // The adversary's shapes: long runs where the look-behind is tried, and fails, everywhere.
+    const shapes: [Pattern, (n: number) => string][] = [
+      [pattern.ifPrecededBy(pattern.digits(8)).letter(), (n) => '1'.repeat(n)],
+      [pattern.ifNotPrecededBy(pattern.anyChars(8)).letter(), (n) => 'a'.repeat(n)],
+      [pattern.ifPrecededBy(pattern.text('ab').anyChars(6)).text('!'), (n) => 'ab'.repeat(n / 2)],
+      [pattern.wordBoundary().wordChars().wordBoundary(), (n) => 'ab '.repeat(n / 3)],
+    ]
+    for (const [p, make] of shapes) {
+      const small = searchSteps(p, make(1_200)) / 1_200
+      const large = searchSteps(p, make(24_000)) / 24_000
+      expect([p.describe(), large]).toEqual([p.describe(), expect.any(Number)])
+      expect(large).toBeLessThan(small * 1.2 + 1)
+    }
+  })
+
+  it('the work per check is set by the pattern: a long look-behind costs about its width, once', () => {
+    const s = 'x'.repeat(20_000)
+    const narrow = searchSteps(pattern.ifPrecededBy(pattern.anyChars(2)).text('!'), s)
+    const wide = searchSteps(pattern.ifPrecededBy(pattern.anyChars(40)).text('!'), s)
+    // Forty back costs roughly twenty times two back per position, not a scan of the text.
+    expect(wide / narrow).toBeLessThan(40)
+    expect(wide / s.length).toBeLessThan(200)
+  })
+
+  it('wordBoundary reads as one, and writes back as one', () => {
+    const cat = pattern.wordBoundary().text('cat').wordBoundary()
+    expect(cat.describe()).toBe('a word boundary, then "cat", then a word boundary')
+    expect(cat.toCode()).toBe("pattern.wordBoundary().text('cat').wordBoundary()")
+    expect(cat.findAll('cat concatenate cat_ cat.').map((m) => m.start)).toEqual([0, 21])
+  })
+
+  it('a failed parse says what was missing before the position', () => {
+    const r = pattern.text('a').ifPrecededBy('b').parse('a')
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.error.message).toMatch(/a position after "b"/)
+  })
 })

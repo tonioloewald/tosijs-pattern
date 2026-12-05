@@ -58,6 +58,10 @@ export function describe(node: Node): string {
       return `(if followed by ${group(node.item)})`
     case 'notFollowedBy':
       return `(if not followed by ${group(node.item)})`
+    case 'precededBy':
+      return `(if preceded by ${group(node.item)})`
+    case 'notPrecededBy':
+      return `(if not preceded by ${group(node.item)})`
     case 'capture':
       return `${group(node.item)} as ${node.name}`
     case 'describedAs':

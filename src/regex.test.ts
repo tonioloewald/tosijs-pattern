@@ -16,12 +16,18 @@ const TRANSLATES: [RegExp, string][] = [
   [/\d+(?:\.\d+)?/, 'one or more digits, then optionally (".", then one or more digits)'],
   // At the END of a regex nothing can fail afterwards, so even overlapping options agree.
   [/a|ab/, 'either "a" or "ab"'],
+  [/\bcat\b/, 'a word boundary, then "cat", then a word boundary'],
+  [/(?<=\$)\d+/, '(if preceded by "$"), then one or more digits'],
+  [/(?<!\\)"/, '(if not preceded by "\\\\"), then "\\""'],
 ]
 
 const MORE: RegExp[] = [
   /"(?:[^"\\]|\\.)*"/, /^\s+|\s+$/g, /[a-z_$][\w$]*/i, /^(.*?),(.*)$/, /k+/i, /k+/iu, /\w+/iu,
   /[^a-z]+/i, /x+?/, /(?:ab|cd)+e/, /a(?=b)/, /a(?!b)\w/, /a{2,3}/, /ab?$/m, /[\d-x]/,
   /\x41B\cJ/, /(?:)/, /a{0}b/, /[^]/, /[\uD800-\uDFFF]/u, /\u{1F600}+/u, /.+/,
+  // Look-behind, word boundaries and multiline ^, against the regex in findAll (abutting matches).
+  /^a/m, /^\w+/gm, /\Bx\B/, /\b\w+\b/iu, /\bk/iu, /(?<=ab|cd)x/, /(?<=a|bc)d/, /(?<!^|\s)x/, /\d+\b/, /[^\w]+\Ba/, /(?<!\d{2})x/, /(?<=\b)a/, /(?<=^|,)\w/m,
+  /(?<=a(?=b))b/, /(?<=\u{1F600})x/u, /(?<=[^]{2})a/, /x(?<=x)/,
 ]
 
 group('fromRegex translates where backtracking cannot matter', () => {
@@ -52,9 +58,13 @@ const REFUSES: [RegExp, RefusalCode, RegExp][] = [
   [/\d+5/, 'repetition-backtracks', /giving some back/],
   [/(?:ab|a)c/, 'alternation-backtracks', /both start with a/],
   [/(?:|a)b/, 'alternation-backtracks', /can match nothing/],
-  [/\bfoo\b/, 'word-boundary', /BEFORE/],
-  [/^a/m, 'multiline-start', /BEFORE/],
-  [/(?<=a)b/, 'lookbehind', /BEFORE/],
+  // A lookbehind looks back a SET distance, or it would scan: one of varying length is refused.
+  [/(?<=a+)b/, 'lookbehind', /different lengths/],
+  [/(?<=a|b+)d/, 'lookbehind', /different lengths/],
+  // \w*\b is NOT \w+\b: with no word characters taken, the boundary can face the other way.
+  [/\w*\b(?=\w)/, 'repetition-backtracks', /giving some back/],
+  [/\w+\B\w/, 'repetition-backtracks', /giving some back/],
+  [/(?<=(a))b/, 'capture-in-lookahead', /lookbehind/],
   [/(a)\1/, 'backreference', /memory/],
   [/(\d)+/, 'capture-in-repetition', /LAST repetition/],
   [/(?=(a))a/, 'capture-in-lookahead', /lookahead/],

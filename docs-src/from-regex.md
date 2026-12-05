@@ -3,10 +3,10 @@
 # From regex
 
 **Status: built (2026-11-03).** `fromRegex()` translates a regex where it can prove the result
-is equivalent, and otherwise **refuses it, with the reason**. Over tjs-lang's own source, **67%
-of regexes translate, and every translation agrees with its regex** on generated inputs; the
-largest refusal is not backtracking but looking behind (`\b`, multiline `^`, lookbehind: 21%).
-The numbers are in `reports/from-regex-2026-11-03.md`.
+is equivalent, and otherwise **refuses it, with the reason**. Over tjs-lang's own source, **84%
+of regexes translate, and every translation agrees with its regex** on generated inputs (64% of
+a large `node_modules`). Since look-behind arrived (2026-12-05), nearly all that is left is
+backtracking. The numbers are in `reports/from-regex-2026-12-05.md`.
 
 ```js
 import { fromRegex } from 'tosijs-pattern'
@@ -74,11 +74,12 @@ repetition they are written as.
 | Regex | Pattern | Notes |
 | --- | --- | --- |
 | `(?=x)`, `(?!x)` | `ifFollowedBy`, `ifNotFollowedBy` | direct |
-| `(?<=x)`, `(?<!x)` | refused; write `pattern.startAfter(x)…` | for a search, `startAfter(x)` is what a lookbehind is usually for: the match begins after `x`, which is not part of it. Not translated automatically: with `findAll`, a lookbehind can look back into the previous match, and a skip cannot |
+| `(?<=x)`, `(?<!x)` | `ifPrecededBy(x)`, `ifNotPrecededBy(x)` | when `x` always matches the same number of characters, which is exact: every way it can match starts that far back. `(?<=^\|,)` becomes one check per option. One of varying length (`(?<=\d+)`) is refused: looking back an unknown distance is a scan, the ReDoS surface this library exists to avoid |
+| `\b`, `\B` | `wordBoundary()`; `\B` as the two same-sided cases | `\w+\b` translates: possessive `\w+` ends where `\b` holds, and giving a character back would put the position between two word characters |
 | `\1`, `\k<n>` | refused | backreferences are memory, not matching; 3% |
 | lazy `*?`, `+?` | `until(…)` before what follows; at the very end, the fewest it may take | 7% |
 | `i` flag | `anyCase` / both-case ranges | |
-| `m` flag | `$` becomes "if followed by a line terminator, or the end"; `^` is refused | `^` with `m` looks behind; JavaScript's line terminators include `\u2028`/`\u2029` |
+| `m` flag | `$` becomes "if followed by a line terminator, or the end"; `^` "if not preceded by anything but a line terminator" | JavaScript's line terminators include `\u2028`/`\u2029`, and it breaks inside `\r\n`, so this is not `lineStart()` |
 | `s` flag | `anyChar()`; without it, `.` is `charNotIn` the line terminators | |
 | `g` flag | the operation (`findAll`, `replaceAll`) | |
 | `y` flag | refused (`unsupported-flag`) | for a match at one position, use `p.find(input, { from })` and check where it starts |
@@ -86,14 +87,17 @@ repetition they are written as.
 
 ## What it found
 
-| Corpus | Regexes | Translated (all agree) | Refused: looks behind | Refused: backtracking | Other |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| tjs-lang's source | 916 | 67.1% | 20.9% | 11.1% | 0.9% |
-| a large `node_modules` | 5,372 | 53.2% | 26.3% | 16.1% | 4.4% |
+Before and after look-behind (2026-12-05), over the same corpora (tjs-lang at `d38ce832`):
 
-"Looks behind" is `\b`, `^` with the `m` flag, and lookbehind: each asks about the character
-BEFORE the position, which Pattern cannot yet. A `precededBy` piece would recover most of it;
-that is the next decision.
+| Corpus | Regexes | Translated before | Translated now (all agree) | Refused: backtracking | Other |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tjs-lang's source | 1,232 | 70.1% | 83.8% | 14.9% | 1.4% |
+| a large `node_modules` | 5,383 | 53.3% | 64.3% | 30.4% | 5.3% |
+
+Refusals for looking behind went from 17.4% and 26.4% to 0.2% and 0.0%. Some of those
+regexes now meet a backtracking refusal they had been hiding behind, so backtracking's share
+grew. Some of it is the check being local: `(?!(?:instanceof|in|of)\b)` is refused because two
+options start with `i`, though the longer is first. Proving such orderings safe is next.
 
 ## Before measuring: what regexes use
 

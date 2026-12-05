@@ -93,6 +93,10 @@ export function toCode(node: Node, nouns: Record<Named, Node>, pieces: Record<st
         return `.ifFollowedBy(${arg(n.item)})`
       case 'notFollowedBy':
         return `.ifNotFollowedBy(${arg(n.item)})`
+      case 'precededBy':
+        return `.ifPrecededBy(${arg(n.item)})`
+      case 'notPrecededBy':
+        return `.ifNotPrecededBy(${arg(n.item)})`
       case 'capture':
         return (n.item.kind === 'sequence' ? `.group(${code(n.item)})` : step(n.item)) + `.as(${quote(n.name)})`
       case 'describedAs': {

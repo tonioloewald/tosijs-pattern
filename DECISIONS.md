@@ -96,6 +96,26 @@ capture around one of its own name), where the second would overwrite the first.
 options may share a name, since only one is recorded: that is how to say "either way, call it
 `a`". Each item of a captured repetition is its own scope.
 
+## Look-behind looks back a set distance (owner's go-ahead, 2026-12-05)
+
+The owner asked whether look-behind could be added without becoming a new DoS surface. It can,
+on one condition: what it looks for always matches the same number of characters
+(`fixedWidth`). Then a check walks back exactly that many characters and matches once, so its
+work is a constant of the pattern, and a search stays linear in the text. A look-behind of
+varying length would have to try every start before the position: a scan per position,
+quadratic in a search. That is refused everywhere a pattern can come from (the builder,
+`fromJSON`, the first use of a hand-built node), with what to write instead. Inside a
+look-behind, a lookahead must be fixed-length too, so nothing in it scans without bound.
+
+Exactness for the translator: if every way `x` can match has the same length, every match ending
+here starts at the same place, and every choice inside it ends at the same place, so the first
+success is as good as any. A regex lookbehind and `ifPrecededBy` then agree. (Most engines,
+Python's and PCRE's among them, restrict lookbehind the same way.)
+
+Measured as the work-counting tests do: searches with look-behinds stay at a constant number of
+steps per character as the text grows twentyfold, and making the engine scan back instead
+turns those tests red.
+
 ## No RegExp in the library
 
 Character sets are sorted code-point ranges with binary-search membership. `whitespace` is

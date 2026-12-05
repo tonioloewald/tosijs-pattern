@@ -49,7 +49,7 @@ Warblre is written in Rocq (formerly Coq), not Lean, which gives three options:
    any engine's bugs. The proofs stay in Lean, about the regular core only. Cheapest; recommended
    as the first step whatever else is chosen.
 2. **Port the fragment we need to Lean.** The translator only accepts a fragment (no
-   backreferences, no lookbehind; see `from-regex.md`), so its semantics is much smaller than
+   backreferences, only fixed-width lookbehind; see `from-regex.md`), so its semantics is much smaller than
    Warblre's. Prove the translator sound against that fragment, and test the fragment against
    Warblre.
 3. **Do the regex proofs in Rocq.** Reuse Warblre directly, at the cost of two proof assistants

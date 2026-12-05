@@ -16,8 +16,6 @@ export type RefusalCode =
   | 'syntax'
   | 'backreference'
   | 'lookbehind'
-  | 'word-boundary'
-  | 'multiline-start'
   | 'lazy'
   | 'repetition-backtracks'
   | 'alternation-backtracks'
@@ -54,7 +52,10 @@ export type RNode = { at: number } & (
   | { t: 'repeat'; item: RNode; min: number; max: number | null; lazy: boolean }
   /** A capturing group: `name` is the group's name, or `$n` for the n-th unnamed one. */
   | { t: 'capture'; name: string; item: RNode }
-  | { t: 'look'; negative: boolean; item: RNode }
+  /** A lookahead, or (`behind`) a lookbehind. */
+  | { t: 'look'; negative: boolean; behind?: boolean; item: RNode }
+  /** `\b` (or, `negated`, `\B`); `item` is the word-character set it looks at on each side. */
+  | { t: 'boundary'; negated: boolean; item: RNode }
   | { t: 'start' }
   | { t: 'end' }
 )
@@ -149,7 +150,7 @@ class Parser {
     const atom = this.atom()
     const q = this.quantifier()
     if (!q) return atom
-    if (atom.t === 'start' || atom.t === 'end' || atom.t === 'look' || atom.t === 'empty')
+    if (atom.t === 'start' || atom.t === 'end' || atom.t === 'look' || atom.t === 'boundary' || atom.t === 'empty')
       throw new RegexRefusal('quantified-assertion', at, 'a quantifier on an assertion (it matches no characters, so repeating it means nothing)')
     if (q.max !== null && q.max < q.min) throw this.syntax('numbers out of order in {} quantifier', at)
     return { t: 'repeat', item: atom, ...q, at }
@@ -204,8 +205,9 @@ class Parser {
     switch (c) {
       case '^':
         this.pos++
+        // The start of the input, or just after a line terminator: not after anything else.
         if (this.flags.m)
-          throw new RegexRefusal('multiline-start', at, '^ with the m flag looks at the character BEFORE the position, which Pattern cannot yet', 'Split the input into lines (split on lineBreak) and anchor each with start')
+          return { t: 'look', negative: true, behind: true, at, item: this.set(complement(LINE_TERMINATORS), true, '[^\\n\\r\\u2028\\u2029]', at) }
         return { t: 'start', at }
       case '$':
         this.pos++
@@ -256,8 +258,10 @@ class Parser {
     else if (this.eat('?=') || this.eat('?!')) {
       const negative = this.src[this.pos - 1] === '!'
       node = { t: 'look', negative, item: this.alternation(), at }
-    } else if (this.eat('?<=') || this.eat('?<!'))
-      throw new RegexRefusal('lookbehind', at, 'a lookbehind looks at text BEFORE the position, which Pattern cannot yet', 'For a search, begin the pattern with .startAfter(x): the match starts after x, which is not part of it')
+    } else if (this.eat('?<=') || this.eat('?<!')) {
+      const negative = this.src[this.pos - 1] === '!'
+      node = { t: 'look', negative, behind: true, item: this.alternation(), at }
+    }
     else if (this.eat('?<')) {
       const end = this.src.indexOf('>', this.pos)
       if (end < 0) throw this.syntax('unterminated group name')
@@ -329,8 +333,10 @@ class Parser {
     if (c === undefined) throw this.syntax('\\ at end of pattern', at)
     const cls = this.classEscape()
     if (cls) return this.set(cls.ranges, cls.negated, this.src.slice(at, this.pos), at)
-    if (c === 'b' || c === 'B')
-      throw new RegexRefusal('word-boundary', at, `\\${c} looks at the character BEFORE the position, which Pattern cannot yet`, c === 'b' ? 'After a word, say what follows: .ifNotFollowedBy(pattern.wordChar())' : '')
+    if (c === 'b' || c === 'B') {
+      this.pos++
+      return { t: 'boundary', negated: c === 'B', at, item: this.set(this.word(), false, '\\w', at) }
+    }
     if (c >= '1' && c <= '9')
       throw new RegexRefusal('backreference', at, `\\${c} is a backreference (memory of an earlier match), which a pattern does not have`, 'Capture both and compare them in code')
     if (c === 'k' && (this.flags.u || this.src.includes('(?<')))

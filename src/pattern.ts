@@ -16,6 +16,7 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
+import { fixedWidth } from './nodes'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
   context,
@@ -268,6 +269,27 @@ export class Pattern {
   /** Matches nothing, and succeeds only if `next` does NOT come next: regex `(?!x)`. */
   ifNotFollowedBy(next: Piece): Pattern {
     return this.#add({ kind: 'notFollowedBy', item: toNode(next, 'ifNotFollowedBy()') })
+  }
+  /**
+   * Matches nothing, and succeeds only if `previous` comes just BEFORE: regex `(?<=x)`.
+   * `pattern.ifPrecededBy('$').number()` is a number right after a `$`, without the `$`. It looks
+   * back a set distance, so `previous` must always be the same length (`'$'`, `pattern.digits(3)`;
+   * not `pattern.digits()`). At the start of the input, nothing precedes.
+   */
+  ifPrecededBy(previous: Piece): Pattern {
+    return this.#add({ kind: 'precededBy', item: lookBehind(previous, 'ifPrecededBy()') })
+  }
+  /** Matches nothing, and succeeds only if `previous` does NOT come just before: regex `(?<!x)`. */
+  ifNotPrecededBy(previous: Piece): Pattern {
+    return this.#add({ kind: 'notPrecededBy', item: lookBehind(previous, 'ifNotPrecededBy()') })
+  }
+  /**
+   * Where a word starts or ends, matching nothing: a word character on one side and not the
+   * other (regex `\b`). `pattern.wordBoundary().text('cat').wordBoundary()` finds `cat`, not
+   * the cat in `concatenate`.
+   */
+  wordBoundary(): Pattern {
+    return this.#add(WORD_BOUNDARY)
   }
 
   /** The FIRST option that matches: `.oneOf('yes', 'no')`. Order matters: put longer options first. */
@@ -595,7 +617,7 @@ export class Pattern {
 
   /** The pattern as the chain that builds it: `pattern.digits(3).text('-')`. Pasting it gives this pattern. */
   toCode(): string {
-    return this.steps.length ? toCode(this.node, NOUNS, { restOfLine: REST_OF_LINE }) : 'pattern'
+    return this.steps.length ? toCode(this.node, NOUNS, { restOfLine: REST_OF_LINE, wordBoundary: WORD_BOUNDARY }) : 'pattern'
   }
 
   /** The pattern as plain JSON. `fromJSON` reads it back (and validates it). */
@@ -630,6 +652,7 @@ export class Pattern {
     if (this.#checked) return
     checkCaptures(this.node, false, null)
     checkSkips(this.node)
+    checkLookBehinds(this.node)
     this.#checked = true
   }
 }
@@ -725,6 +748,12 @@ function checkCaptures(node: Node, inList: boolean, check: string | null): Set<s
     case 'notFollowedBy':
       checkCaptures(node.item, inList, 'ifNotFollowedBy()')
       return none
+    case 'precededBy':
+      checkCaptures(node.item, inList, 'ifPrecededBy()')
+      return none
+    case 'notPrecededBy':
+      checkCaptures(node.item, inList, 'ifNotPrecededBy()')
+      return none
     case 'until':
       checkCaptures(node.item, inList, "until()'s stopping point")
       return none
@@ -776,6 +805,24 @@ function checkSkips(node: Node): void {
   }
   visit(node, true)
 }
+
+/** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
+function checkLookBehinds(node: Node): void {
+  if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
+    throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))
+  for (const v of Object.values(node))
+    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLookBehinds(x as Node))
+    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLookBehinds(v as Node)
+}
+
+function lookBehind(previous: Piece, where: string): Node {
+  const item = toNode(previous, where)
+  if (fixedWidth(item) === null) throw new PatternError(lookBehindMessage(where, item))
+  return item
+}
+
+const lookBehindMessage = (where: string, item: Node) =>
+  `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${describe(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
 
 function addName(names: Set<string>, name: string): Set<string> {
   if (names.has(name))
@@ -845,6 +892,19 @@ export const NOUNS = {
 } satisfies Record<string, Node>
 
 type NounName = keyof typeof NOUNS
+
+/** `wordBoundary()`: a word character on exactly one side of here, read aloud as what it is. */
+export const WORD_BOUNDARY: Node = freezeNode({
+  kind: 'describedAs',
+  label: 'a word boundary',
+  item: {
+    kind: 'oneOf',
+    options: [
+      { kind: 'sequence', items: [{ kind: 'precededBy', item: NOUNS.wordChar }, { kind: 'notFollowedBy', item: NOUNS.wordChar }] },
+      { kind: 'sequence', items: [{ kind: 'notPrecededBy', item: NOUNS.wordChar }, { kind: 'followedBy', item: NOUNS.wordChar }] },
+    ],
+  },
+} as Node)
 
 /** `restOfLine()`: any characters but a line break, read aloud as what it is. */
 export const REST_OF_LINE: Node = freezeNode({
