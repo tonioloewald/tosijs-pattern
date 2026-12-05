@@ -4,7 +4,7 @@
 
 Version 0.1.0.
 
-- Docs: https://pattern.tosijs.net
+- Docs: https://pattern.tosijs.net/
 - Source: https://github.com/tonioloewald/tosijs-pattern
 - npm: https://www.npmjs.com/package/tosijs-pattern
 
@@ -20,7 +20,7 @@ don't clobber each other; the `iframe` attribute isolates DOM/CSS, not state.
 
 ## Docs
 
-- [tosijs-pattern](https://pattern.tosijs.net/index.md): Matching that reads like what it means: a fluent, declarative alternative to regular expressions, with no backtracking and a step budget.
+- [tosijs-pattern: readable, safe regex alternative](https://pattern.tosijs.net/index.md): Matching that reads like what it means: a fluent, declarative alternative to regular expressions, with no backtracking and a step budget.
 
 ## Guide
 

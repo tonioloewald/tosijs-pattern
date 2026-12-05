@@ -212,6 +212,10 @@ Each is (or should be) a card on the Virta board, project `tosijs-pattern`.
 
 ## Known rough edges
 
+- **`overrides.ws` in `package.json`** (2026-12-05) pins happy-dom's `ws` to the release that fixes
+  GHSA-37g9-w4hg-h9qr, which tosijs-ui 1.20's build audit blocks on. Drop it once happy-dom's own
+  range or lockfile resolution picks `ws` ≥ 8.23.1.
+
 - `anyCase` compares with `toLowerCase`, which changes length for a few characters (`İ`).
 - `quoted` removes an escape only before the quote or the escape itself (`\n` stays `\n`):
   decoding escape sequences is a separate piece (`jsonString`?), not a flag.

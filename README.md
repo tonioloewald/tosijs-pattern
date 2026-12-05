@@ -1,4 +1,4 @@
-<!--{"pin": "top", "description": "Matching that reads like what it means: a fluent, declarative alternative to regular expressions, with no backtracking and a step budget."}-->
+<!--{"pin": "top", "headTitle": "tosijs-pattern: readable, safe regex alternative", "description": "Matching that reads like what it means: a fluent, declarative alternative to regular expressions, with no backtracking and a step budget."}-->
 
 # tosijs-pattern
 
