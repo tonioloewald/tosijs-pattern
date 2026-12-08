@@ -166,8 +166,9 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     if (v.length > LIMITS.name) throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters`)
     return v
   }
-  // A flag is true, or it is off (false, null or absent). Anything else is refused: 0.1.0 took
-  // any truthy value as on, and dropping one quietly would change what the pattern matches.
+  // A flag is true, or it is off (false, null or absent). Anything else is refused. 0.1.0 had two
+  // answers for `caseless: 1`: `new Pattern` took any truthy value as on, and `fromJSON` dropped
+  // whatever was not `true`. Either one, kept quietly, changes what someone's pattern matches.
   const flag = (k: string): boolean => {
     const v = o[k]
     if (v === true) return true
@@ -203,7 +204,8 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
         const from: unknown = two ? pair[0] : undefined
         const to: unknown = two ? pair[1] : undefined
         if (!two || !code(from) || !code(to)) throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
-        // 0.1.0 kept a pair written backwards as it was, and it matched nothing: say so.
+        // A pair written backwards. 0.1.0 had two answers: `new Pattern` kept it, and it matched
+        // nothing; `fromJSON` turned it round. It is a mistake in what wrote it: say so.
         if (from > to) throw new PatternError(`${at}.ranges[${i}]: from (${from}) is after to (${to})`)
         ranges.push([from, to])
       }

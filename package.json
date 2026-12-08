@@ -15,6 +15,9 @@
     }
   },
   "sideEffects": false,
+  "engines": {
+    "node": ">=16.9"
+  },
   "license": "Apache-2.0",
   "homepage": "https://pattern.tosijs.net",
   "bugs": {

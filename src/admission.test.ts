@@ -977,7 +977,7 @@ describe('translating a regex is a front end: linear, and capped', () => {
   test('whatever a regex is, fromRegex returns a pattern or throws a RegexRefusal with a code', () => {
     const lazies = Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(97 + i)}*?`).join('')
     const sources = ['[]', 'a[]|b', '[^]*?x', lazies + '!', '(?<=abc*?)', '(?<=[]|a)b', '[]*?a', '(?:[])+', '(?<![])a', '\\b[]\\b', '(' + lazies + ')!', '[\\u{10000}-\\u{10FFFF}]', '(?<=\\u{1F600})a', 'a{2,1}', '(?<n>a)\\k<n>', '\\1(a)', '(a)|b*?c', 'a**', '[z-a]', '(?<__proto__>a)']
-    sources.push('(?=c{1,3}((?:b)*?))', '(?=(a*?))b', '(?<=([^]*?))a', '(?!(b+?))a', '(?:(a*?)b)+', '(?<=(?:a|[])b)c', '(?:[]|[])a', '(?<!(?:,|[]|a|\\d){2})x')
+    sources.push('(a)(?<$1>b)', '(?<$2>a)(b)', '(?<n>a)(?<n>b)', '(?<n>a)|(?<n>b)', '(?=c{1,3}((?:b)*?))', '(?=(a*?))b', '(?<=([^]*?))a', '(?!(b+?))a', '(?:(a*?)b)+', '(?<=(?:a|[])b)c', '(?:[]|[])a', '(?<!(?:,|[]|a|\\d){2})x')
     let translated = 0
     for (const source of sources)
       for (const flags of ['', 'i', 's', 'm', 'u', 'iu']) {
@@ -997,6 +997,16 @@ describe('translating a regex is a front end: linear, and capped', () => {
         }
       }
     expect(translated).toBeGreaterThan(30)
+    // two groups that can both match under one name: an unnamed group is $ and its number
+    for (const source of ['(a)(?<$1>b)', '(?<$2>a)(b)', '(?<n>a)(?<n>b)', '(x)(a)(?<$2>b)']) {
+      const clash = refusal(() => fromRegex(source)) as RegexRefusal
+      expect(clash).toBeInstanceOf(RegexRefusal)
+      expect([clash.code, clash.message]).toEqual(['capture-name', expect.stringContaining('would be kept under the one name')])
+    }
+    expect(fromRegex('(?<$1>a)(?<$2>b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
+    expect(fromRegex('(?<$1>a)(b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' }) // a named group has a number too
+    // the same name in two options of a choice is fine: only one of them can match
+    expect(fromRegex('(?<n>a)|(?<n>b)').find('xb')?.captures).toEqual({ n: 'b' })
     // a lazy capture in a lookahead is refused like any capture there (it was returned, and then failed on first use)
     expect(code('(?=c{1,3}((?:b)*?))')).toBe('capture-in-lookahead')
     expect(code('(?=(a*?))b')).toBe('capture-in-lookahead')

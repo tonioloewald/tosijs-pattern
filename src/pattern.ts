@@ -18,7 +18,7 @@
 import type { Node, Ranges } from './nodes'
 import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot } from './nodes'
 import { admitAll, adopt, sequenceOf } from './admit'
-import { PatternError } from './error'
+import { PatternError, CaptureClash } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
   context,
@@ -1008,8 +1008,9 @@ const lookBehindMessage = (where: string, item: Node) =>
   `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${brief(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
 
 const twice = (name: string) =>
-  new PatternError(
-    `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`
+  new CaptureClash(
+    `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`,
+    name
   )
 
 function addName(names: ReadonlySet<string>, name: string): ReadonlySet<string> {

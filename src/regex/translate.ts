@@ -28,6 +28,7 @@ import type { Node, Ranges } from '../nodes'
 import { complement as complementOf, intersect as intersectOf, meet, normalize, union as unionOf, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError } from '../pattern'
 import { isIdentifier } from '../chars'
+import { CaptureClash } from '../error'
 import { counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
 import { parseRegex, RegexRefusal, spend, type RNode } from './parse'
 
@@ -50,11 +51,15 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern of more than ${LIMITS.size} nodes written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
   const made = new Pattern(node)
   // The checks a pattern gets when it is first used, made now: a regex is refused here, by the
-  // translator and with a code, or the pattern it becomes can be used. (A plain error from this
-  // line is a mistake in the translator, not a refusal.)
+  // translator and with a code, or the pattern it becomes can be used. (Any other plain error
+  // from this line is a mistake in the translator, not a refusal.)
   try {
     made.occursIn('', { maxSteps: 1 })
   } catch (e) {
+    // Two groups that can both match, kept under one name: `(a)(?<$1>b)`, where the unnamed
+    // group is $1 too. (The same name in two options of a | is fine: only one can match.)
+    if (e instanceof CaptureClash)
+      throw new RegexRefusal('capture-name', 0, `two groups that can both match would be kept under the one name ${JSON.stringify(e.capture)} (a group with no name is called $ and its number)`, 'Give one of them another name')
     if (!(e instanceof PatternBudgetError)) throw e
   }
   return made

@@ -30,8 +30,12 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   refused by `fromJSON`. For a node written by hand, `new Pattern(node)` now does what
   `fromJSON` does:
   - a flag (`caseless`, `negated`, `after`, `trailing`) is `true`, or `false`, `null` or absent;
-    anything else is refused (0.1.0 took any truthy value as on);
-  - a range written backwards (`[122, 97]`) is refused (0.1.0 kept it, and it matched nothing);
+    anything else (`1`, `0`, `'yes'`) is refused by both. In 0.1.0 `new Pattern` took any truthy
+    value as on, and `fromJSON` dropped whatever was not `true`;
+  - a range written backwards (`[122, 97]`) is refused by both. In 0.1.0 `new Pattern` kept it,
+    and it matched nothing, while `fromJSON` turned it round: JSON written by another program
+    with a pair backwards read in 0.1.0 and is refused now (0.1.0's own `toJSON()` never wrote
+    one);
   - `repeat` needs its `max`, a number or `null`; a class needs a range; a sequence an item; a
     choice two options;
   - ranges are sorted and merged, fields the library does not know are dropped, defaults are
@@ -58,12 +62,17 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   the same there, and a lookbehind whose length then varies is refused: `(?<=abc*?)` was
   translated as `(?<=ab)`, which misses the position after `abc`. A lazy capture inside a
   lookahead or a repetition (`(?=(a*?))`, `(?:(a+?)b)+`) is refused with the code any capture
-  there gets; it was returned as a pattern that threw on first use. For a regex refused for
-  more than one reason, the reason reported can differ from 0.1.0's.
+  there gets; it was returned as a pattern that threw on first use. So was a regex with two
+  groups that can both match under one name (`(a)(?<$1>b)`: the unnamed group is `$1` too),
+  now refused with `capture-name`. For a regex refused for more than one reason, the reason
+  reported can differ from 0.1.0's.
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
 - A refused pattern throws the same error object each time it is used.
+- **The engine it needs.** The library now uses `#field in object`, so it needs Node 16.9,
+  Chrome 91, Firefox 90 or Safari 15 (0.1.0 ran on engines a little older). `package.json` says
+  so for Node (`engines`).
 - Messages say less at length. A parse error's message names up to 12 of the things it expected
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
@@ -105,7 +114,10 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   pair of an alternation's options (a second for 5,000), joined their sets one at a time (eight
   seconds for 20,000 that do not merge), and looked at every character of a large set under the
   `i` flag each time the set appeared. Its set work is now counted, so a shape that is still
-  slow is refused instead of run.
+  slow is refused (`too-large`) instead of run: 2,000 optional items in a row whose first
+  characters all differ, or a 90,000-character regex inside 60 nested repetitions. Of 6,500
+  regexes from real code, the most any that translates needed was 2,638 of the 4,000,000
+  allowed.
 - `fromRegex` made a character class with no ranges for `[]` and for a lazy `[^]` (`[^]*?x`): a
   node no pattern may hold, whose JSON `fromJSON` refused and whose `toCode()` did not run. An
   empty class is now a piece that never matches, a lazy `[^]` is `until(x)`, and an option that

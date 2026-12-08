@@ -210,10 +210,13 @@ The rules, each with the test or measurement that holds it (revised 2026-12-10):
    translated; 4,000,000 at most), because the length of a regex does not bound what it asks
    for: 20,000 options that do not merge took eight seconds. The shapes found are fixed (that
    one takes 40 ms now, and counts two units a character), and one is left that the count
-   stops: several thousand optional items in a row, each adding to what may come next, is
-   refused in about 0.2 s. Every refusal is a `RegexRefusal` with a code, and a pattern it
-   returns passes the checks a pattern gets on first use (a test runs a list of awkward regexes
-   through both).
+   stops: optional items in a row whose first characters all differ, each adding to what may
+   come next (1,000 translate, 2,000 are refused, in about 0.2 s). The count also grows with
+   nesting: a 90,000-character regex inside 40 nested repetitions fits and inside 60 does not.
+   Real regexes are nowhere near it: of 6,500 from a `node_modules` tree, the most that any
+   translating one needed was 2,638. Every refusal is a `RegexRefusal` with a code, and
+   `fromRegex` runs the checks a pattern gets on first use before it returns one, so a pattern
+   it returns can be used (a test runs a list of awkward regexes through both).
 
 `scripts/step-cost.mjs` measures the hostile shapes, with a ceiling of 40 times a plain step and
 2 s to read a pattern. On 2026-12-10 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
@@ -239,9 +242,10 @@ What is NOT covered, and is the caller's:
   0.1.0 took 0.35 s and 7.7 s). Patterns are short. A host that lets untrusted code CALL the
   builder charges each call the number of steps in the chain it extends.
 - **The size of what it is given.** Reading is linear, not free: 0.2 to 0.5 microseconds a
-  node, and about 250 bytes a node while it reads (160 to 180 kept), so the largest pattern
-  allowed takes up to half a second and a quarter of a gigabyte. A literal has no limit of its
-  own. A host that takes patterns as JSON text caps the text.
+  node, and about 250 bytes a node while it reads. It keeps 140 to 180 bytes a node once read
+  and 360 to 510 once the pattern has been used (the first-use checks remember their answer on
+  each node), so the largest pattern allowed takes up to half a second and half a gigabyte. A
+  literal has no limit of its own. A host that takes patterns as JSON text caps the text.
 - **`describe()` and `toCode()` of long text under deep nesting.** They build their answer a
   level at a time, so a 20 MB literal 199 levels down is copied 199 times (a second on Node).
   Their cost is at most the pattern's depth times its text, and JSON has no such factor.
