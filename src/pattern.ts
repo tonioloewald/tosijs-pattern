@@ -83,8 +83,6 @@ export type ParseResult =
 
 export { PatternError, PatternBudgetError }
 
-/** Set only while this package builds a pattern from nodes of its own making (`trustedPattern`). */
-let trusting = false
 
 /**
  * Whether `x` is a pattern this module made, and its node: recorded by the constructor, in a
@@ -177,8 +175,10 @@ export class Pattern {
    * that returns, never from the objects given. So a node of the wrong shape is refused here.
    */
   constructor(steps: Node | readonly Node[]) {
-    const given: Node[] = Array.isArray(steps) ? [...steps] : [steps as Node]
-    const list = trusting ? given.map(adopt) : admitAll(given)
+    // ONE way in, for the builder, the regex translator and a caller alike: every node is read
+    // and checked by `admit` (a node it made before is taken as it is). There is no route that
+    // skips it, so there is nothing a caller can do while one is open.
+    const list = admitAll(Array.isArray(steps) ? steps : [steps])
     this.steps = Object.freeze(list)
     this.#node =
       list.length === 0 ? null : list.length === 1 ? list[0]! : adopt({ kind: 'sequence', items: list })
@@ -210,7 +210,7 @@ export class Pattern {
   // ── Building: each method adds one piece after the ones so far ────────────────────────────
 
   #add(node: Node): Pattern {
-    return trustedPattern([...this.steps, node])
+    return new Pattern([...this.steps, node])
   }
 
   #nouns(name: NounName, where: string, min?: number, max?: number): Pattern {
@@ -551,12 +551,12 @@ export class Pattern {
     nameLength('as()', name)
     const last = this.steps.at(-1)
     if (!last) throw new PatternError(`as('${name}'): there is nothing before it to name`)
-    return trustedPattern([...this.steps.slice(0, -1), { kind: 'capture', name, item: last }])
+    return new Pattern([...this.steps.slice(0, -1), { kind: 'capture', name, item: last }])
   }
   /** Names this WHOLE pattern for people: messages say `expected an identifier`, not its insides. */
   describedAs(label: string): Pattern {
     if (typeof label !== 'string' || !label) throw new PatternError('describedAs(): give it a label')
-    return trustedPattern({ kind: 'describedAs', label, item: this.#root() })
+    return new Pattern({ kind: 'describedAs', label, item: this.#root() })
   }
 
   // ── Using ─────────────────────────────────────────────────────────────────────────────────
@@ -598,10 +598,14 @@ export class Pattern {
     // Counted in place: no copy of the text before, and no list of its lines.
     let line = 1
     let lineStart = -1
-    for (let i = input.indexOf('\n'); i !== -1 && i < at; i = input.indexOf('\n', i + 1)) {
-      line++
-      lineStart = i
-    }
+    // One look at each character up to the failure. Searching for each line break in turn is
+    // quicker on ordinary text and several times slower on text that is mostly line breaks, and
+    // this runs after the count has stopped: its worst case is what matters.
+    for (let i = 0; i < at; i++)
+      if (input.charCodeAt(i) === 10) {
+        line++
+        lineStart = i
+      }
     const column = at - lineStart
     const expected = [...ctx.expected]
     // The message names a few; `expected` has them all.
@@ -773,7 +777,6 @@ export class Pattern {
       checkCaptures(this.#root(), false, null)
       checkSkips(this.#root())
       checkLookBehinds(this.#root())
-      checkLimits(this.#root())
     } catch (e) {
       if (e instanceof PatternError) this.#refusal = e
       throw e
@@ -1013,36 +1016,6 @@ function checkLookBehinds(node: Node): void {
  * is held to the same rules. A name is an identifier and never `__proto__`: the engine keys
  * plain objects by it.
  */
-function checkLimits(node: Node): void {
-  const meta = metaOf(node)
-  if (meta.limits) return
-  counted.checkVisits++
-  const named = (what: string, name: unknown) => {
-    if (typeof name !== 'string' || !isIdentifier(name))
-      throw new PatternError(`${what}: a name is an identifier (not __proto__), got ${JSON.stringify(name)}`)
-    nameLength(what, name)
-  }
-  switch (node.kind) {
-    case 'quoted':
-      delimiter('quoted', 'the quote', node.quote)
-      if (node.escape !== 'double') delimiter('quoted', 'the escape', node.escape)
-      break
-    case 'balanced':
-      delimiter('balanced', 'the opening delimiter', node.open)
-      delimiter('balanced', 'the closing delimiter', node.close)
-      delimiter('balanced', 'the escape', node.escape)
-      quoteCount('balanced', node.quotes)
-      break
-    case 'capture':
-      named('a capture', node.name)
-      break
-    case 'columns':
-      for (const n of node.names) named('a column', n)
-      break
-  }
-  for (const child of children(node)) checkLimits(child)
-  meta.limits = true
-}
 
 function lookBehind(previous: Piece, where: string): Node {
   const item = toNode(previous, where)
@@ -1149,20 +1122,6 @@ export const REST_OF_LINE: Node = adopt<Node>({
  * The empty pattern: where every chain starts. `pattern.digits(3)` is three digits; nest a
  * chain the same way, `pattern.optional(pattern.text('.').digits())`.
  */
-/**
- * A pattern from nodes THIS PACKAGE made (the builder, `fromJSON` after `admit`, the regex
- * translator): frozen and recorded, not re-read. Not exported from the package.
- */
-export function trustedPattern(steps: Node | readonly Node[]): Pattern {
-  const before = trusting
-  trusting = true
-  try {
-    return new Pattern(steps)
-  } finally {
-    trusting = before
-  }
-}
-
-export const pattern = trustedPattern([])
+export const pattern = new Pattern([])
 
 export { expectation }

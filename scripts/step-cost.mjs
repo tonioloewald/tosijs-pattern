@@ -20,6 +20,8 @@ import { spawnSync } from 'node:child_process'
 
 /** A step may cost this many times a plain one before the lane fails. */
 const CEILING = 40
+/** Reading the last patterns of a long run may take this many times what the first ones took. */
+const CHURN = 4
 /** Reading and first-use checking a pattern may take this long before the lane fails. */
 const ADMISSION_MS = 2_000
 
@@ -40,8 +42,11 @@ async function measure(entry) {
     }
     return { name, steps: meter.steps, ms: performance.now() - t }
   }
+  /** A shape whose pattern and text take time to make: made first, so only the run is timed. */
+  const prepared = (name, prepare) => run(name, prepare())
   const D = LIMITS.delimiter
   const big = { maxSteps: 1e9 }
+  const manyRanges = () => fromJSON({ kind: 'repeat', min: 0, max: null, item: { kind: 'chars', ranges: Array.from({ length: 200_000 }, (_, i) => [i * 3, i * 3]) } })
   const perStep = [
     run('baseline: digits over 2M digits', (meter) => pattern.digits().parse('1'.repeat(2_000_000), { ...big, meter })),
     run(`balanced, ${D}-unit close that nearly matches everywhere`, (meter) =>
@@ -73,9 +78,31 @@ async function measure(entry) {
     }),
     run('replaceAll: a 1,000-character template, 20,000 matches', (meter) => fromJSON({ kind: 'lineStart' }).replaceAll('\n'.repeat(20_000), 'y'.repeat(1_000), { ...big, meter })),
     run('number: digits, then a search for numbers', (meter) => pattern.number().findAll('12345.678e9 '.repeat(100_000), { ...big, meter })),
-    run('chars with 200,000 ranges', (meter) =>
-      fromJSON({ kind: 'repeat', min: 0, max: null, item: { kind: 'chars', ranges: Array.from({ length: 200_000 }, (_, i) => [i * 3, i * 3]) } }).parse('\u0000'.repeat(1_000_000), { ...big, meter })
+    prepared('chars with 200,000 ranges', () => {
+      const p = manyRanges()
+      const text = '\u0000'.repeat(1_000_000)
+      return (meter) => p.parse(text, { ...big, meter })
+    }),
+    prepared('chars with 200,000 ranges, text all over them', () => {
+      const p = manyRanges()
+      const text = Array.from({ length: 1_000_000 }, (_, i) => String.fromCodePoint(((i * 7919) % 200_000) * 3)).join('')
+      return (meter) => p.parse(text, { ...big, meter })
+    }),
+    run(`balanced, ${D}-unit open and close that both nearly match`, (meter) =>
+      fromJSON({ kind: 'balanced', open: 'a'.repeat(D - 1) + '(', close: 'a'.repeat(D - 1) + ')', quotes: '"\'`~^|!?', escape: '\\' }).parse('a'.repeat(D - 1) + '(' + 'a'.repeat(1_000_000), { ...big, meter })
     ),
+    prepared(`a parse that fails after ${2 * D} line breaks a step`, () => {
+      const p = fromJSON({ kind: 'quoted', quote: '\n'.repeat(D), escape: 'double' })
+      const text = '\n'.repeat(D) + '\n'.repeat(2 * D * 5_000)
+      return (meter) => {
+        for (let i = 0; i < 20; i++) p.parse(text, { ...big, meter })
+      }
+    }),
+    run('a row separator that reuses one piece 16 levels deep, missing in every row', (meter) => {
+      let q = pattern.text('a')
+      for (let i = 0; i < 16; i++) q = pattern.oneOf(q, q)
+      pattern.columns(['a', 'b'], { separatedBy: pattern.text(',').group(q) }).findAll('x\n'.repeat(100_000), { ...big, meter })
+    }),
   ]
   const nest = (inner, n, wrap) => {
     for (let i = 0; i < n; i++) inner = wrap(inner)
@@ -84,24 +111,53 @@ async function measure(entry) {
   const tiny = { maxSteps: 100 }
   const admission = [
     run('fromJSON: a look-behind over 150 nested choices', () => fromJSON({ kind: 'precededBy', item: nest({ kind: 'anyChar' }, 150, (x) => ({ kind: 'oneOf', options: [x, { kind: 'anyChar' }] })) })),
-    run('builder: p = oneOf(p, p), 150 times, then first use', (meter) => {
+    run('builder: p = oneOf(p, p), 18 times, then first use', (meter) => {
       let p = pattern.text('a')
-      for (let i = 0; i < 150; i++) p = pattern.oneOf(p, p)
+      for (let i = 0; i < 18; i++) p = pattern.oneOf(p, p)
       p.parse('b', { ...tiny, meter })
     }),
-    run('fromJSON: the same sharing in an object, then first use', (meter) => fromJSON(nest(lit('a'), 150, (x) => ({ kind: 'oneOf', options: [x, x] }))).find('b', { ...tiny, meter })),
+    run('fromJSON: the same sharing in an object, then first use', (meter) => fromJSON(nest(lit('a'), 18, (x) => ({ kind: 'oneOf', options: [x, x] }))).find('b', { ...tiny, meter })),
+    run('refusing p = oneOf(p, p) 150 levels deep (it is too large written out)', () => {
+      try {
+        fromJSON(nest(lit('a'), 150, (x) => ({ kind: 'oneOf', options: [x, x] })))
+      } catch (e) {
+        if (e.name !== 'PatternError') throw e
+      }
+    }),
     run('fromJSON: 200,000 captures in a sequence, then first use', (meter) =>
       fromJSON({ kind: 'sequence', items: Array.from({ length: 200_000 }, (_, i) => ({ kind: 'capture', name: 'c' + i, item: { kind: 'anyChar' } })) }).find('x', { ...tiny, meter })
     ),
-    run('fromJSON: a choice of 1,000,000 options, then first use', (meter) => fromJSON({ kind: 'oneOf', options: Array.from({ length: 1_000_000 }, (_, i) => lit('k' + i)) }).find('x', { ...tiny, meter })),
+    run('fromJSON: a choice of 900,000 options, then first use', (meter) => fromJSON({ kind: 'oneOf', options: Array.from({ length: 900_000 }, (_, i) => lit('k' + i)) }).find('x', { ...tiny, meter })),
+    run('describe, toCode and JSON of a pattern 524,287 nodes written out', () => {
+      let p = pattern.text('a')
+      for (let i = 0; i < 18; i++) p = pattern.oneOf(p, p)
+      return p.describe().length + p.toCode().length + JSON.stringify(p).length
+    }),
     run('fromRegex: 60 nested look-behinds of unequal options', () => {
       let inner = 'a'
       for (let i = 0; i < 60; i++) inner = `(?<=${inner}|bb)a`
       fromRegex(`(?<=${inner}|bb)x`)
     }),
     run('fromRegex: \\k five thousand times', () => fromRegex('\\k'.repeat(5_000))),
+    run('fromRegex: 20,000 options with more after them', () => fromRegex(`(?:${Array.from({ length: 20_000 }, (_, i) => String.fromCodePoint(0x4e00 + i) + 'x').join('|')})z`)),
+    run('fromRegex: one 196,608-character set, 476 times, under iu', () => fromRegex('[\\u{20000}-\\u{4FFFF}]'.repeat(476), 'iu')),
   ]
-  return { engine: onBun ? `Bun ${globalThis.Bun.version}` : `Node ${process.version}`, perStep, admission }
+  // Many patterns read and used one after another: the last must cost what the first did. With
+  // tables keyed by node this climbed fifty-fold on Node, for every later pattern in the process.
+  const sample = JSON.stringify({ kind: 'sequence', items: Array.from({ length: 50_000 }, (_, i) => (i % 2 ? { kind: 'anyChar' } : lit('k' + i))) })
+  const each = []
+  for (let i = 0; i < 200; i++) {
+    const t = performance.now()
+    try {
+      fromJSON(JSON.parse(sample)).find('x', tiny)
+    } catch (e) {
+      if (e.name !== 'PatternBudgetError') throw e
+    }
+    each.push(performance.now() - t)
+  }
+  const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length
+  const churn = { first: mean(each.slice(0, 20)), last: mean(each.slice(-20)), worst: Math.max(...each) }
+  return { engine: onBun ? `Bun ${globalThis.Bun.version}` : `Node ${process.version}`, perStep, admission, churn }
 }
 
 function report(r) {
@@ -112,13 +168,17 @@ function report(r) {
   for (const row of r.perStep) {
     const ratio = nsPerStep(row) / base
     if (ratio > CEILING) ok = false
-    console.log(`  ${row.name.padEnd(58)} ${String(row.steps).padStart(10)} steps ${nsPerStep(row).toFixed(0).padStart(6)} ns ${ratio.toFixed(1).padStart(6)}x${ratio > CEILING ? '  OVER' : ''}`)
+    console.log(`  ${row.name.padEnd(74)} ${String(row.steps).padStart(10)} steps ${nsPerStep(row).toFixed(0).padStart(6)} ns ${ratio.toFixed(1).padStart(6)}x${ratio > CEILING ? '  OVER' : ''}`)
   }
   console.log(`${r.engine}: reading and first use, before any budget applies`)
   for (const row of r.admission) {
     if (row.ms > ADMISSION_MS) ok = false
-    console.log(`  ${row.name.padEnd(58)} ${row.ms.toFixed(0).padStart(6)} ms${row.ms > ADMISSION_MS ? '  OVER' : ''}`)
+    console.log(`  ${row.name.padEnd(74)} ${row.ms.toFixed(0).padStart(6)} ms${row.ms > ADMISSION_MS ? '  OVER' : ''}`)
   }
+  const slower = r.churn.last / r.churn.first
+  if (slower > CHURN) ok = false
+  console.log(`${r.engine}: 200 patterns of 50,000 nodes, read and used one after another`)
+  console.log(`  first twenty ${r.churn.first.toFixed(0)} ms each, last twenty ${r.churn.last.toFixed(0)} ms each (${slower.toFixed(1)}x), slowest ${r.churn.worst.toFixed(0)} ms${slower > CHURN ? '  OVER' : ''}`)
   return ok
 }
 

@@ -62,6 +62,34 @@ export function inRanges(ranges: Ranges, cp: number): boolean {
   return false
 }
 
+/**
+ * The same ranges as one flat table of numbers: [from, to, from, to, …]. A search through a long
+ * list of pairs follows two references a probe, each a likely cache miss (and slower still on
+ * JavaScriptCore, where a frozen list is read the slow way): 850 ns a character for 200,000
+ * ranges. The table is one block of memory.
+ */
+export function rangeTable(ranges: Ranges): Uint32Array {
+  const table = new Uint32Array(ranges.length * 2)
+  for (let i = 0; i < ranges.length; i++) {
+    table[2 * i] = ranges[i]![0]
+    table[2 * i + 1] = ranges[i]![1]
+  }
+  return table
+}
+export function inTable(table: Uint32Array, cp: number): boolean {
+  let lo = 0
+  let hi = (table.length >> 1) - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (cp < table[2 * mid]!) hi = mid - 1
+    else if (cp > table[2 * mid + 1]!) lo = mid + 1
+    else return true
+  }
+  return false
+}
+/** From this many ranges up, a `chars` node is searched through its table. */
+export const TABLE_FROM = 16
+
 /** The ranges back as a range string, for descriptions and messages. */
 export function rangeString(ranges: Ranges): string {
   const show = (cp: number) => {

@@ -15,8 +15,9 @@ import { describe, expect, test } from 'bun:test'
 import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node, type Options } from './index'
 import { readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
-import { children, counted, fixedWidth, sizeOf } from './nodes'
-import { trustedPattern } from './pattern'
+import { children, counted, fixedWidth, metaOf, sizeOf } from './nodes'
+import { inRanges, inTable, rangeTable, TABLE_FROM } from './chars'
+import { MAX_REGEX_SOURCE } from './regex/parse'
 
 /** `wrap` applied `n` times around `inner`. */
 const nest = (inner: unknown, n: number, wrap: (x: unknown) => unknown): unknown => {
@@ -123,7 +124,7 @@ describe('reading a pattern is linear in what it is given', () => {
     let p = pattern.anyChar()
     for (let i = 0; i < LIMITS.depth; i++) p = pattern.optional(p)
     expect(p.find('a')?.text).toBe('a')
-    expect(() => pattern.optional(p)).toThrow(/nests at most 200/)
+    expect(() => pattern.optional(p)).toThrow(/nested deeper than 200/)
   })
 
   test('a field of the wrong type never reaches the engine', () => {
@@ -254,15 +255,74 @@ describe('reading a pattern is linear in what it is given', () => {
     expect(refusal(() => lost.find('1'))).toBe(first)
   })
 
-  // Nodes the library makes are not re-read, so the same rules are checked once more at first
-  // use: a mistake in the builder or the translator does not become a pattern that runs.
-  test('the first-use check is a backstop for the library’s own nodes', () => {
-    const name = trustedPattern({ kind: 'capture', name: '__proto__', item: { kind: 'anyChar' } })
-    expect(() => name.find('a')).toThrow(/a name is an identifier/)
-    const long = trustedPattern({ kind: 'quoted', quote: 'a'.repeat(LIMITS.delimiter + 1), escape: null })
-    expect(() => long.find('a')).toThrow(/a delimiter is at most 64/)
-    const column = trustedPattern({ kind: 'columns', names: ['n'.repeat(LIMITS.name + 1)], widths: [1], separator: null })
-    expect(() => column.find('a')).toThrow(/a name is at most 100/)
+  // There was a second way in, for nodes the library made itself, open while it built one. A
+  // caller's code that ran in that moment (a getter, a proxy trap) could have its own node taken
+  // unread. Now the builder's nodes go through the same door as anyone's.
+  test('the library seals without reading only what is written in its own source', () => {
+    const src = import.meta.dir
+    const files = [...readdirSync(src).map((f) => join(src, f)), ...readdirSync(join(src, 'regex')).map((f) => join(src, 'regex', f))].filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    const sites = files.flatMap((f) =>
+      readFileSync(f, 'utf8')
+        .split('\n')
+        .filter((line) => /\b(adopt|seal)(<Node>)?\(/.test(line) && !/^\s*(\/\/|\*|export function adopt|function seal)/.test(line))
+        .map((line) => `${f.slice(src.length + 1)}: ${line.trim().slice(0, 60)}`)
+    )
+    expect(sites.sort()).toEqual([
+      // what `admit` has just read and checked
+      'admit.ts: const made = seal(read(x as Record<string, unknown>, at, dep',
+      // `adopt` itself: a node's children, then the node
+      'admit.ts: for (const child of children(node)) adopt(child)',
+      'admit.ts: return seal(node)',
+      // the steps `admit` returned, as one sequence
+      "pattern.ts: list.length === 0 ? null : list.length === 1 ? list[0]! : ad",
+      // constants: every value is a literal in the source
+      "pattern.ts: adopt({ kind: 'chars', ranges: normalize(ranges), label, plu",
+      "pattern.ts: anyChar: adopt<Node>({ kind: 'anyChar' }),",
+      'pattern.ts: export const REST_OF_LINE: Node = adopt<Node>({',
+      'pattern.ts: export const WORD_BOUNDARY: Node = adopt<Node>({',
+      'pattern.ts: lineBreak: adopt<Node>({',
+    ].sort())
+  })
+
+  test('a caller’s code that runs during a builder call cannot have a node taken unread', () => {
+    const forged = { kind: 'literal', text: { length: -10 } } as unknown as Node
+    const tried: unknown[] = []
+    const attempt = () => tried.push(refusal(() => new Pattern(forged)))
+    // a getter on the options, and every trap of a proxy standing in for a value
+    const traps = new Proxy({}, { get: (_t, trap) => (...args: unknown[]) => (attempt(), (Reflect as unknown as Record<string | symbol, (...a: unknown[]) => unknown>)[trap]!(...args)) })
+    const sly = () => new Proxy(['a', 'b'], traps as ProxyHandler<string[]>)
+    const options = { get escape() { attempt(); return '\\' }, get quotes() { attempt(); return '"' }, get separatedBy() { attempt(); return ',' } }
+    pattern.quoted('"', options)
+    pattern.balanced('(', ')', options)
+    pattern.columns(sly(), options)
+    expect(refusal(() => pattern.quoted('"', { escape: sly() as unknown as string }))).toBeInstanceOf(PatternError)
+    expect(refusal(() => pattern.balanced('(', ')', { quotes: sly() as unknown as string }))).toBeInstanceOf(PatternError)
+    expect(tried.length).toBeGreaterThan(8)
+    for (const t of tried) expect(t).toBeInstanceOf(PatternError)
+  })
+
+  // JSON is the judge here, not the validator: no NaN, Infinity, undefined or object in a node.
+  test('whatever a builder method is given, what it returns survives JSON and reads back the same', () => {
+    const odd: unknown[] = [{ length: 3 }, { length: -10 }, ['a'], [['a', 'b']], 7, -1, 1.5, Infinity, NaN, null, undefined, '', 'a', '__proto__', { toString: () => 'x' }, () => 'x', { name: 'a', width: { valueOf: () => 2 } }, 'x'.repeat(1_000)]
+    const methods = Object.getOwnPropertyNames(Pattern.prototype).filter((name) => name !== 'constructor' && typeof Object.getOwnPropertyDescriptor(Pattern.prototype, name)!.value === 'function')
+    expect(methods.length).toBeGreaterThan(50)
+    let returned = 0
+    for (const base of [pattern, pattern.digits()])
+      for (const name of methods)
+        for (const a of odd)
+          for (const b of [undefined, ...odd.slice(0, 8)]) {
+            let out: unknown
+            try {
+              out = (base as unknown as Record<string, (...args: unknown[]) => unknown>)[name]!(a, b)
+            } catch {
+              continue
+            }
+            if (!(out instanceof Pattern) || out.steps.length === 0) continue
+            returned++
+            const json = JSON.parse(JSON.stringify(out))
+            expect(fromJSON(json).toJSON()).toEqual(out.toJSON())
+          }
+    expect(returned).toBeGreaterThan(500)
   })
 
   test('a pattern’s nodes and the lists in them are frozen, however it was made', () => {
@@ -292,7 +352,11 @@ describe('a pattern written out is bounded, and what is known about a node is ke
     for (let i = 0; i < 18; i++) p = pattern.oneOf(p, p)
     expect(sizeOf(p.node)).toBe(2 ** 19 - 1)
     expect(roundTrip(p).toJSON()).toEqual(p.toJSON())
-    expect(() => pattern.oneOf(p, p).oneOf(p, p)).toThrow(/written out is at most 1000000 nodes/)
+    expect(() => pattern.oneOf(p, p).oneOf(p, p)).toThrow(/more than 1000000 nodes/)
+    // several steps are one sequence: counted together
+    const half = pattern.oneOf(p, pattern.text('b'))
+    expect(sizeOf(half.node)).toBe(2 ** 19 + 1)
+    expect(() => new Pattern([half.node, half.node])).toThrow(/written out is at most 1000000 nodes, and this one is 1048579/)
     const twice = (x: unknown) => ({ kind: 'oneOf', options: [x, x] })
     expect(() => fromJSON(nest({ kind: 'literal', text: 'a' }, 20, twice))).toThrow(/\$: written out, this pattern is more than 1000000 nodes/)
     expect(() => new Pattern(nest({ kind: 'literal', text: 'a' }, 20, twice) as Node)).toThrow(/more than 1000000 nodes/)
@@ -361,6 +425,10 @@ describe('a pattern written out is bounded, and what is known about a node is ke
     reads = 0
     expect(() => fromJSON({ kind: 'chars', ranges: hollow })).toThrow(/\$\.ranges\[0\]/)
     expect(reads).toBe(1)
+    // and the steps given to `new Pattern`
+    reads = 0
+    expect(() => new Pattern(hollow as unknown as Node[])).toThrow(/\$\[0\]/)
+    expect(reads).toBe(1)
   })
 
   // What the builder is given goes into a node unread by `admit`, so it is read once there too.
@@ -382,6 +450,52 @@ describe('a pattern written out is bounded, and what is known about a node is ke
     for (const bad of [{ length: 1 }, ['"'], 7, null])
       expect(() => pattern.quoted(bad as unknown as string)).toThrow(PatternError)
     expect(() => pattern.balanced({ length: 1 } as unknown as string, ')')).toThrow(PatternError)
+  })
+})
+
+describe('a long character class is searched as one table', () => {
+  // A search through 200,000 [from, to] pairs was 850 ns a character on Bun: two references a
+  // probe. The table is the same search over one block of numbers, and must answer the same.
+  const random = (seed: number) => () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0), seed / 4294967296)
+  test('the table answers as the list does', () => {
+    const rand = random(7)
+    let asked = 0
+    for (let round = 0; round < 300; round++) {
+      const ranges: [number, number][] = []
+      let at = Math.floor(rand() * 5)
+      for (let n = 1 + Math.floor(rand() * 200); n > 0; n--) {
+        const to = at + Math.floor(rand() * 4)
+        ranges.push([at, to])
+        at = to + 2 + Math.floor(rand() * 6)
+      }
+      const table = rangeTable(ranges)
+      expect(table.length).toBe(ranges.length * 2)
+      for (let cp = 0; cp <= at + 3; cp++) {
+        asked++
+        if (inTable(table, cp) !== inRanges(ranges, cp)) throw new Error(`differs at ${cp} in ${JSON.stringify(ranges)}`)
+      }
+    }
+    expect(asked).toBeGreaterThan(100_000)
+    expect(inTable(rangeTable([[0x10ffff, 0x10ffff]]), 0x10ffff)).toBe(true)
+  })
+
+  test('a class of sixteen ranges or more has its table from the moment it is read, and matches the same characters', () => {
+    for (const count of [TABLE_FROM - 1, TABLE_FROM, 500]) {
+      const ranges = Array.from({ length: count }, (_, i): [number, number] => [0x100 + i * 5, 0x100 + i * 5 + (i % 3)])
+      for (const negated of [false, true]) {
+        const p = fromJSON({ kind: 'chars', ranges, ...(negated ? { negated } : {}) })
+        expect(metaOf(p.node).table !== undefined).toBe(count >= TABLE_FROM)
+        for (let cp = 0xf0; cp < 0x100 + count * 5 + 10; cp++) {
+          const inside = ranges.some(([a, b]) => a <= cp && cp <= b)
+          if (p.matches(String.fromCodePoint(cp)) !== (inside !== negated)) throw new Error(`U+${cp.toString(16)} with ${count} ranges, negated ${negated}`)
+        }
+      }
+    }
+    // the builder's classes and the library's own too
+    const letters = pattern.charIn('acegikmoqsuwy02468ACEGIKMOQSUWY~')
+    expect((letters.node as Extract<Node, { kind: 'chars' }>).ranges.length).toBeGreaterThanOrEqual(TABLE_FROM)
+    expect(metaOf(letters.node).table).toBeInstanceOf(Uint32Array)
+    expect([letters.matches('~'), letters.matches('b'), letters.matches('q'), letters.matches('3')]).toEqual([true, false, true, false])
   })
 })
 
@@ -593,6 +707,25 @@ describe('translating a regex is a front end: linear, and capped', () => {
     // a count no pattern can hold
     expect(code(`a{${'9'.repeat(40)}}`)).toBe('too-large')
     expect(fromRegex('a{3}').find('aaaa')?.text).toBe('aaa')
+  })
+  // fromRegex has no refusal for the written-out size because it cannot get there. If the
+  // source limit is raised, or a construct comes to make more nodes, this row says so.
+  test('the longest regex allowed, of its densest construct, is under the size limit', () => {
+    const densest = fromRegex('\\b'.repeat(MAX_REGEX_SOURCE / 2))
+    expect(sizeOf(densest.node)).toBe(6 * MAX_REGEX_SOURCE + 1)
+    expect(sizeOf(densest.node)).toBeLessThan(LIMITS.size)
+    const perCharacter = (source: string, flags: string) => (sizeOf(fromRegex(source + source + 'x', flags).node) - sizeOf(fromRegex(source + 'x', flags).node)) / source.length
+    for (const flags of ['', 'm', 's', 'i', 'u', 'ms', 'iu'])
+      for (const atom of ['^', '$', '.', '\\b', '\\B', '\\d', '\\W', '\\s', 'a', '[a]', '[^a]', '\\n', 'a?', 'a*', 'a|b', '(?:a)', '(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
+        let n: number
+        try {
+          n = perCharacter(atom, flags)
+        } catch (e) {
+          if (!(e instanceof RegexRefusal)) throw e
+          continue
+        }
+        if (n > 6) throw new Error(`/${atom}/${flags} makes ${n} nodes a character`)
+      }
   })
   test('a group name a capture cannot have is refused with a code, however the group is translated', () => {
     const long = 'n'.repeat(LIMITS.name + 1)

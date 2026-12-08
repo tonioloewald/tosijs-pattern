@@ -181,6 +181,8 @@ export interface Meta {
   limits?: true
   messages?: Map<string | number, string>
   stripped?: Node
+  /** A long character class as one flat table (see `rangeTable`). */
+  table?: Uint32Array
 }
 /** For a node frozen before it had a record. The library's own nodes get theirs as they are made. */
 const strays = new WeakMap<object, Meta>()

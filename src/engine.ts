@@ -15,7 +15,7 @@
  */
 import type { Node } from './nodes'
 import { capturing, fixedWidth, metaOf, sizeOf } from './nodes'
-import { inRanges } from './chars'
+import { inRanges, inTable, rangeTable, TABLE_FROM } from './chars'
 import { describe as describeNode } from './describe'
 
 export type Captures = Record<string, unknown>
@@ -171,6 +171,14 @@ const isDigit = (c: number) => c >= 48 && c <= 57
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
 
+/** Whether a `chars` node's ranges hold a code point: a long list is searched as a flat table. */
+function has(node: Extract<Node, { kind: 'chars' }>, cp: number): boolean {
+  const ranges = node.ranges
+  if (ranges.length < TABLE_FROM) return inRanges(ranges, cp)
+  const meta = metaOf(node)
+  return inTable((meta.table ??= rangeTable(ranges)), cp)
+}
+
 /** A look-behind's width (`fixedWidth` works it out once per node). */
 function widthOf(item: Node): number {
   const w = fixedWidth(item)
@@ -203,7 +211,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     }
     case 'chars': {
       const c = charAt(input, pos)
-      if (!c || inRanges(node.ranges, c[0]) === !!node.negated)
+      if (!c || has(node, c[0]) === !!node.negated)
         return fail(ctx, pos, wants(node))
       return {
         end: pos + c[1],

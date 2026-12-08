@@ -16,7 +16,7 @@
  */
 import type { Node, Ranges } from './nodes'
 import { KINDS, LIMITS, children, counted, fixedWidth, heightOf, metaOf, sealedMeta, sizeOf } from './nodes'
-import { normalize, isIdentifier } from './chars'
+import { normalize, isIdentifier, rangeTable, TABLE_FROM } from './chars'
 import { PatternError } from './error'
 
 /** Whether this library made or validated `node`: frozen, well-formed, within the limits. */
@@ -34,6 +34,8 @@ function seal<T extends Node>(node: T): T {
   m.sealed = true
   heightOf(node) // measured now, while its children are a step away
   sizeOf(node)
+  // A long character class gets its table now, so that no run has to build it.
+  if (node.kind === 'chars' && node.ranges.length >= TABLE_FROM) m.table = rangeTable(node.ranges)
   return node
 }
 
@@ -69,7 +71,14 @@ function written(n: Node, at: string): Node {
  */
 export function admitAll(steps: readonly unknown[]): Node[] {
   const seen: Seen = new Map()
-  return steps.map((step, i) => written(node(step, steps.length === 1 ? '$' : `$[${i}]`, 0, seen), steps.length === 1 ? '$' : `$[${i}]`))
+  // One pass, each step read once: a list with a length and nothing in it stops at its first item.
+  const count = steps.length
+  const out: Node[] = []
+  for (let i = 0; i < count; i++) {
+    const at = count === 1 ? '$' : `$[${i}]`
+    out.push(written(node(steps[i], at, 0, seen), at))
+  }
+  return out
 }
 
 /** A value shown in a message, never at length. */

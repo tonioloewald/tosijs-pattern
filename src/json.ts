@@ -7,10 +7,10 @@
  */
 import { LIMITS } from './nodes'
 import { admit } from './admit'
-import { trustedPattern, type Pattern } from './pattern'
+import { Pattern } from './pattern'
 
 export const MAX_DEPTH = LIMITS.depth
 
 export function fromJSON(json: unknown): Pattern {
-  return trustedPattern(admit(json))
+  return new Pattern(admit(json))
 }

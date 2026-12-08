@@ -26,7 +26,7 @@
  */
 import type { Node, Ranges } from '../nodes'
 import { complement, intersect, union, sameRanges, rangeString } from '../chars'
-import { NOUNS, WORD_BOUNDARY, trustedPattern, type Pattern } from '../pattern'
+import { NOUNS, WORD_BOUNDARY, Pattern } from '../pattern'
 import { isIdentifier } from '../chars'
 import { counted, fixedWidth, heightOf, LIMITS, metaOf } from '../nodes'
 import { parseRegex, RegexRefusal, type RNode } from './parse'
@@ -44,7 +44,9 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   const depth = heightOf(node) - 1
   if (depth > LIMITS.depth)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern nested ${depth} deep, and a pattern nests at most ${LIMITS.depth}`, 'Flatten it, or write the pattern directly')
-  return trustedPattern(node)
+  // The size limit needs no check of its own: the densest thing a regex can say is `\b`, twelve
+  // nodes for two characters, so the longest source allowed is 600,000 nodes (pinned by a test).
+  return new Pattern(node)
 }
 
 /**
