@@ -26,9 +26,8 @@
  */
 import type { Node, Ranges } from '../nodes'
 import { complement as complementOf, intersect as intersectOf, meet, normalize, union as unionOf, sameRanges, rangeString } from '../chars'
-import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError } from '../pattern'
+import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError, clashingName } from '../pattern'
 import { isIdentifier } from '../chars'
-import { CaptureClash } from '../error'
 import { counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
 import { parseRegex, RegexRefusal, spend, type RNode } from './parse'
 
@@ -58,8 +57,9 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   } catch (e) {
     // Two groups that can both match, kept under one name: `(a)(?<$1>b)`, where the unnamed
     // group is $1 too. (The same name in two options of a | is fine: only one can match.)
-    if (e instanceof CaptureClash)
-      throw new RegexRefusal('capture-name', 0, `two groups that can both match would be kept under the one name ${JSON.stringify(e.capture)} (a group with no name is called $ and its number)`, 'Give one of them another name')
+    const clash = clashingName(e)
+    if (clash !== undefined)
+      throw new RegexRefusal('capture-name', 0, `two groups that can both match would be kept under the one name ${JSON.stringify(clash)} (a group with no name is called $ and its number)`, 'Give one of them another name')
     if (!(e instanceof PatternBudgetError)) throw e
   }
   return made

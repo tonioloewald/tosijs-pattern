@@ -18,7 +18,7 @@
 import type { Node, Ranges } from './nodes'
 import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot } from './nodes'
 import { admitAll, adopt, sequenceOf } from './admit'
-import { PatternError, CaptureClash } from './error'
+import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
   context,
@@ -1007,11 +1007,21 @@ function lookBehind(previous: Piece, where: string): Node {
 const lookBehindMessage = (where: string, item: Node) =>
   `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${brief(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
 
-const twice = (name: string) =>
-  new CaptureClash(
-    `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`,
-    name
+/**
+ * The refusal of two captures of one name that would both be kept. It is marked, where only this
+ * library can see, with the name: the regex translator gives that refusal a code. (A subclass
+ * would do it too, and would show in `error.constructor`.)
+ */
+const clashes = slot<string>()
+const twice = (name: string) => {
+  const refusal = new PatternError(
+    `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`
   )
+  clashes.put(refusal, name)
+  return refusal
+}
+/** The capture name, if `e` is the refusal of two captures of one name. */
+export const clashingName = (e: unknown): string | undefined => (typeof e === 'object' && e !== null ? clashes.get(e) : undefined)
 
 function addName(names: ReadonlySet<string>, name: string): ReadonlySet<string> {
   if (names.has(name)) throw twice(name)

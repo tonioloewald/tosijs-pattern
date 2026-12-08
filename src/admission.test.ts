@@ -1003,6 +1003,9 @@ describe('translating a regex is a front end: linear, and capped', () => {
       expect(clash).toBeInstanceOf(RegexRefusal)
       expect([clash.code, clash.message]).toEqual(['capture-name', expect.stringContaining('would be kept under the one name')])
     }
+    // to a caller of the builder it is the error it always was, of the class it always was
+    const plain = refusal(() => pattern.digit().as('n').letter().as('n').find('1a')) as PatternError
+    expect([plain.constructor, plain.name, Reflect.ownKeys(plain).filter((k) => typeof k === 'symbol')]).toEqual([PatternError, 'PatternError', []])
     expect(fromRegex('(?<$1>a)(?<$2>b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
     expect(fromRegex('(?<$1>a)(b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' }) // a named group has a number too
     // the same name in two options of a choice is fine: only one of them can match
