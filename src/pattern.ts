@@ -701,6 +701,7 @@ export class Pattern {
     checkCaptures(this.node, false, null)
     checkSkips(this.node)
     checkLookBehinds(this.node)
+    checkLimits(this.node)
     this.#checked = true
   }
 }
@@ -855,6 +856,36 @@ function checkSkips(node: Node): void {
 }
 
 /** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
+/**
+ * `LIMITS` again, for every node of a pattern on its first use. The builder and `fromJSON` refuse
+ * earlier, where the mistake is made; this is the one check EVERY pattern passes before the
+ * engine runs it, so one built from nodes directly (`new Pattern(node)`) is held to them too.
+ */
+function checkLimits(node: Node): void {
+  switch (node.kind) {
+    case 'quoted':
+      delimiter('quoted', 'the quote', node.quote)
+      if (node.escape !== null && node.escape !== 'double') delimiter('quoted', 'the escape', node.escape)
+      break
+    case 'balanced':
+      delimiter('balanced', 'the opening delimiter', node.open)
+      delimiter('balanced', 'the closing delimiter', node.close)
+      if (node.escape !== null) delimiter('balanced', 'the escape', node.escape)
+      if (typeof node.quotes !== 'string' || node.quotes.length > LIMITS.quotes)
+        throw new PatternError(`balanced: quotes is the quote characters to skip, at most ${LIMITS.quotes} of them`)
+      break
+    case 'capture':
+      nameLength('a capture', node.name)
+      break
+    case 'columns':
+      for (const n of node.names) nameLength('a column', n)
+      break
+  }
+  for (const v of Object.values(node))
+    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLimits(x as Node))
+    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLimits(v as Node)
+}
+
 function checkLookBehinds(node: Node): void {
   if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
     throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))

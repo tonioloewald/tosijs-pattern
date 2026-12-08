@@ -7,8 +7,7 @@
  * however it ended. Each row here fails on 0.1.0.
  */
 import { describe, expect, test } from 'bun:test'
-import { pattern, fromJSON, PatternError, PatternBudgetError } from './index'
-import { LIMITS } from './nodes'
+import { pattern, fromJSON, Pattern, PatternError, PatternBudgetError, LIMITS, type Node } from './index'
 
 describe('what a pattern holds is bounded, so a step is', () => {
   const long = 'a'.repeat(LIMITS.delimiter + 1)
@@ -49,6 +48,27 @@ describe('what a pattern holds is bounded, so a step is', () => {
     expect(() => pattern.balanced('(', ')', { quotes: many })).toThrow(PatternError)
     expect(() => fromJSON({ kind: 'balanced', open: '(', close: ')', quotes: many, escape: null })).toThrow(PatternError)
     expect(pattern.balanced('(', ')', { quotes: '"\'`' }).parse('(a ")" b)').ok).toBe(true)
+  })
+
+  // The builder and fromJSON are not the only way in: a pattern can be made from nodes.
+  test('a pattern built from nodes directly is held to the limits when it is first used', () => {
+    const nodes: Node[] = [
+      { kind: 'quoted', quote: long, escape: null },
+      { kind: 'quoted', quote: '"', escape: long },
+      { kind: 'balanced', open: long, close: ')', quotes: '', escape: null },
+      { kind: 'balanced', open: '(', close: long, quotes: '', escape: null },
+      { kind: 'balanced', open: '(', close: ')', quotes: '', escape: long },
+      { kind: 'balanced', open: '(', close: ')', quotes: 'q'.repeat(LIMITS.quotes + 1), escape: null },
+      { kind: 'capture', name: 'n'.repeat(LIMITS.name + 1), item: { kind: 'anyChar' } },
+      { kind: 'columns', names: ['n'.repeat(LIMITS.name + 1)], widths: [1], separator: null },
+      // and anywhere inside one
+      { kind: 'repeat', item: { kind: 'oneOf', options: [{ kind: 'anyChar' }, { kind: 'quoted', quote: long, escape: null }] }, min: 0, max: null },
+    ]
+    for (const node of nodes) {
+      const p = new Pattern(node)
+      for (const use of [() => p.parse('x'), () => p.find('x'), () => p.findAll('x'), () => p.matches('x'), () => p.split('x')])
+        expect(use).toThrow(PatternError)
+    }
   })
 
   test('a capture or column name is bounded', () => {
