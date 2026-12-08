@@ -1,0 +1,10 @@
+name = "PatternSpec"
+version = "0.1.0"
+defaultTargets = ["PatternSpec", "pattern-ref"]
+
+[[lean_lib]]
+name = "PatternSpec"
+
+[[lean_exe]]
+name = "pattern-ref"
+root = "Main"
