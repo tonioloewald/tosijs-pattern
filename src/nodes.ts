@@ -95,16 +95,20 @@ export type Kind = Node['kind']
  * The engine tests a delimiter at every position it scans, and looks each character up among
  * `balanced`'s quote characters: without these limits a pattern could make a single counted
  * step cost as much as it liked, and the step budget would bound nothing. The builder and
- * `fromJSON` both refuse past them. Real delimiters are short (`"""`, `<!--`, `<![CDATA[`).
+ * `fromJSON` refuse past them where the pattern is made; every pattern is checked again when it
+ * is first used, so one built from nodes directly is held to them too. Delimiters are counted
+ * in UTF-16 code units, as `String.length` counts. Real ones are short (`"""`, `<!--`,
+ * `<![CDATA[`, a PEM armour line of about 40); a longer marker is matched as text
+ * (`pattern.text(open)…until(close)`), which is charged by its length.
  */
-export const LIMITS = {
+export const LIMITS = Object.freeze({
   /** A delimiter (a quote, an open, a close, an escape), in UTF-16 code units. */
-  delimiter: 32,
+  delimiter: 64,
   /** How many quote characters `balanced` may be told to skip over. */
   quotes: 8,
-  /** A capture or column name, in characters. */
+  /** A capture or column name, in UTF-16 code units. */
   name: 100,
-} as const
+})
 
 export const KINDS: readonly Kind[] = [
   'literal',

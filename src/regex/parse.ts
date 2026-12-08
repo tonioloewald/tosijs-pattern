@@ -22,6 +22,7 @@ export type RefusalCode =
   | 'empty-repetition'
   | 'capture-in-repetition'
   | 'capture-in-lookahead'
+  | 'capture-name'
   | 'caseless-non-ascii'
   | 'unicode-property'
   | 'unsupported-flag'

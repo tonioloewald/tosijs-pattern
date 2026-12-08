@@ -108,6 +108,41 @@ function count(n: unknown, where: string): number {
 }
 
 /**
+ * A delimiter is short, so testing it at a position is a bounded amount of work (`LIMITS`).
+ * `null` and `undefined` mean "none", as in a node.
+ */
+function delimiter(where: string, what: string, text: unknown): void {
+  if (text === null || text === undefined) return
+  if (typeof text !== 'string') throw new PatternError(`${where}: ${what} is a string`)
+  if (text.length > LIMITS.delimiter)
+    throw new PatternError(
+      `${where}: ${what} is ${text.length} UTF-16 units long, and a delimiter is at most ${LIMITS.delimiter}. Match a longer marker as text: pattern.text(…)…until(…)`
+    )
+}
+function quoteCount(where: string, quotes: unknown): void {
+  if (quotes === null || quotes === undefined) return
+  if (typeof quotes !== 'string' || quotes.length > LIMITS.quotes)
+    throw new PatternError(`${where}: quotes is the quote characters to skip, a string of at most ${LIMITS.quotes}`)
+}
+function nameLength(where: string, name: string): void {
+  if (name.length > LIMITS.name)
+    throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters, and this one is ${name.length}`)
+}
+/** A meter is the caller's own object with a number to add to; anything else is refused before the call runs. */
+function checkMeter(options: Options): void {
+  const meter = options.meter
+  if (meter === undefined || meter === null) return
+  let ok = typeof meter === 'object' && typeof meter.steps === 'number' && Number.isFinite(meter.steps)
+  if (ok)
+    try {
+      meter.steps += 0 // it must be writable: the count is added when the call ends, however it ends
+    } catch {
+      ok = false
+    }
+  if (!ok) throw new PatternError('meter: give an object of yours with a number in `steps`, which the call adds to: { steps: 0 }')
+}
+
+/**
  * A pattern, and the builder for the next one. Every vocabulary method returns a NEW pattern
  * with that piece added after this one's (patterns are immutable values), so a chain reads in
  * the order it matches:
@@ -117,17 +152,6 @@ function count(n: unknown, where: string): number {
  * Start a chain from `pattern`, the empty pattern; start a nested one (an argument) the same
  * way: `pattern.optional(pattern.text('.').digits())`.
  */
-/** A delimiter is short, so testing it at a position is a bounded amount of work (`LIMITS`). */
-function delimiter(where: string, what: string, text: string): void {
-  if (typeof text !== 'string') throw new PatternError(`${where}: ${what} is a string`)
-  if (text.length > LIMITS.delimiter)
-    throw new PatternError(`${where}: ${what} is ${text.length} characters; a delimiter is at most ${LIMITS.delimiter}`)
-}
-function nameLength(where: string, name: string): void {
-  if (name.length > LIMITS.name)
-    throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters, and this one is ${name.length}`)
-}
-
 export class Pattern {
   /** The pieces in order: this pattern is their sequence. */
   readonly steps: readonly Node[]
@@ -367,7 +391,7 @@ export class Pattern {
   quoted(quote: string, options: { escape?: string | 'double' } = {}): Pattern {
     if (!quote) throw new PatternError('quoted(): give it the quote character')
     delimiter('quoted()', 'the quote', quote)
-    if (options.escape !== undefined && options.escape !== 'double') delimiter('quoted()', 'the escape', options.escape)
+    if (options.escape !== 'double') delimiter('quoted()', 'the escape', options.escape)
     return this.#add({ kind: 'quoted', quote, escape: options.escape ?? null })
   }
   /**
@@ -380,9 +404,8 @@ export class Pattern {
     if (open === close) throw new PatternError('balanced(): open and close are the same; use quoted() for that')
     delimiter('balanced()', 'the opening delimiter', open)
     delimiter('balanced()', 'the closing delimiter', close)
-    if (options.escape !== undefined) delimiter('balanced()', 'the escape', options.escape)
-    if (options.quotes !== undefined && (typeof options.quotes !== 'string' || options.quotes.length > LIMITS.quotes))
-      throw new PatternError(`balanced(): quotes is the quote characters to skip, at most ${LIMITS.quotes} of them`)
+    delimiter('balanced()', 'the escape', options.escape)
+    quoteCount('balanced()', options.quotes)
     return this.#add({
       kind: 'balanced',
       open,
@@ -513,6 +536,7 @@ export class Pattern {
    */
   parse(input: string, options: Options = {}): ParseResult {
     this.#check()
+    checkMeter(options)
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
     try {
       return this.#parse(input, ctx)
@@ -562,6 +586,7 @@ export class Pattern {
   /** The first match at or after `from`, or null. */
   find(input: string, options: Options & { from?: number } = {}): Match | null {
     this.#check()
+    checkMeter(options)
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
     try {
       return this.#find(input, ctx, options.from ?? 0)
@@ -588,6 +613,7 @@ export class Pattern {
   /** Every non-overlapping match, left to right. */
   findAll(input: string, options: Options = {}): Match[] {
     this.#check()
+    checkMeter(options)
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
     try {
       return this.#findAll(input, ctx)
@@ -856,42 +882,48 @@ function checkSkips(node: Node): void {
 }
 
 /** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
-/**
- * `LIMITS` again, for every node of a pattern on its first use. The builder and `fromJSON` refuse
- * earlier, where the mistake is made; this is the one check EVERY pattern passes before the
- * engine runs it, so one built from nodes directly (`new Pattern(node)`) is held to them too.
- */
-function checkLimits(node: Node): void {
-  switch (node.kind) {
-    case 'quoted':
-      delimiter('quoted', 'the quote', node.quote)
-      if (node.escape !== null && node.escape !== 'double') delimiter('quoted', 'the escape', node.escape)
-      break
-    case 'balanced':
-      delimiter('balanced', 'the opening delimiter', node.open)
-      delimiter('balanced', 'the closing delimiter', node.close)
-      if (node.escape !== null) delimiter('balanced', 'the escape', node.escape)
-      if (typeof node.quotes !== 'string' || node.quotes.length > LIMITS.quotes)
-        throw new PatternError(`balanced: quotes is the quote characters to skip, at most ${LIMITS.quotes} of them`)
-      break
-    case 'capture':
-      nameLength('a capture', node.name)
-      break
-    case 'columns':
-      for (const n of node.names) nameLength('a column', n)
-      break
-  }
-  for (const v of Object.values(node))
-    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLimits(x as Node))
-    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLimits(v as Node)
-}
-
 function checkLookBehinds(node: Node): void {
   if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
     throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))
   for (const v of Object.values(node))
     if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLookBehinds(x as Node))
     else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLookBehinds(v as Node)
+}
+
+/**
+ * `LIMITS` again, and the rule for names, for every node of a pattern on its first use. The
+ * builder and `fromJSON` refuse earlier, where the mistake is made; this is the one check EVERY
+ * pattern passes before the engine runs it, so one built from nodes directly (`new Pattern(node)`)
+ * is held to the same rules. A name is an identifier and never `__proto__`: the engine keys
+ * plain objects by it.
+ */
+function checkLimits(node: Node): void {
+  const named = (what: string, name: unknown) => {
+    if (typeof name !== 'string' || !isIdentifier(name))
+      throw new PatternError(`${what}: a name is an identifier (not __proto__), got ${JSON.stringify(name)}`)
+    nameLength(what, name)
+  }
+  switch (node.kind) {
+    case 'quoted':
+      delimiter('quoted', 'the quote', node.quote)
+      if (node.escape !== 'double') delimiter('quoted', 'the escape', node.escape)
+      break
+    case 'balanced':
+      delimiter('balanced', 'the opening delimiter', node.open)
+      delimiter('balanced', 'the closing delimiter', node.close)
+      delimiter('balanced', 'the escape', node.escape)
+      quoteCount('balanced', node.quotes)
+      break
+    case 'capture':
+      named('a capture', node.name)
+      break
+    case 'columns':
+      for (const n of node.names) named('a column', n)
+      break
+  }
+  for (const v of Object.values(node))
+    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLimits(x as Node))
+    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLimits(v as Node)
 }
 
 function lookBehind(previous: Piece, where: string): Node {

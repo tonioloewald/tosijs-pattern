@@ -40,7 +40,7 @@ function node(x: unknown, at: string, depth: number): Node {
   // A delimiter is short, so testing it at a position is a bounded amount of work (LIMITS).
   const short = (k: string, v: string) => {
     if (v.length > LIMITS.delimiter)
-      throw new PatternError(`${at}.${k}: ${v.length} characters; a delimiter is at most ${LIMITS.delimiter}`)
+      throw new PatternError(`${at}.${k}: ${v.length} UTF-16 units; a delimiter is at most ${LIMITS.delimiter}`)
     return v
   }
   const named = (where: string, v: string) => {

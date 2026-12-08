@@ -7,7 +7,9 @@
  * however it ended. Each row here fails on 0.1.0.
  */
 import { describe, expect, test } from 'bun:test'
-import { pattern, fromJSON, Pattern, PatternError, PatternBudgetError, LIMITS, type Node } from './index'
+import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node } from './index'
+import { capturing } from './nodes'
+import { built } from './engine'
 
 describe('what a pattern holds is bounded, so a step is', () => {
   const long = 'a'.repeat(LIMITS.delimiter + 1)
@@ -149,3 +151,174 @@ describe('the caller can read what was spent', () => {
     expect(meter.steps).toBeLessThanOrEqual(502)
   })
 })
+
+describe('the limits are what the docs say, and cannot be moved', () => {
+  test('the numbers', () => {
+    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100 })
+    expect(Object.isFrozen(LIMITS)).toBe(true)
+  })
+  test('exactly at each limit is accepted, by the builder and by fromJSON', () => {
+    const d = 'a'.repeat(LIMITS.delimiter)
+    const q = '"\'`~^|!?'.slice(0, LIMITS.quotes)
+    const n = 'n'.repeat(LIMITS.name)
+    expect(q.length).toBe(LIMITS.quotes)
+    for (const json of [
+      { kind: 'quoted', quote: d, escape: d },
+      { kind: 'balanced', open: d, close: ')', quotes: q, escape: d },
+      { kind: 'balanced', open: '(', close: d, quotes: q, escape: null },
+      { kind: 'capture', name: n, item: { kind: 'anyChar' } },
+      { kind: 'columns', names: [n], widths: [1], separator: null },
+    ])
+      expect(fromJSON(json).toJSON()).toEqual(json as Node)
+    expect(pattern.balanced('(', ')', { quotes: q }).toJSON()).toMatchObject({ quotes: q })
+    expect(pattern.quoted('"', { escape: d }).toJSON()).toMatchObject({ escape: d })
+  })
+  test('a delimiter is counted in UTF-16 units, and the refusal says what to write instead', () => {
+    const astral = '\u{1F600}'.repeat(LIMITS.delimiter / 2 + 1) // 33 characters, 66 units
+    expect(() => pattern.quoted(astral)).toThrow(/66 UTF-16 units.*at most 64.*pattern\.text/)
+    expect(() => pattern.quoted('"', { escape: 5 as unknown as string })).toThrow(PatternError)
+  })
+  test('"none" is null or undefined, as before', () => {
+    const none = null as unknown as undefined
+    expect(pattern.quoted('"', { escape: none }).parse('"a"').ok).toBe(true)
+    expect(pattern.balanced('(', ')', { escape: none }).parse('(a)').ok).toBe(true)
+    expect(pattern.balanced('(', ')', { quotes: none }).parse('(a)').ok).toBe(true)
+    // a node built by hand may leave the optional field out
+    expect(new Pattern({ kind: 'quoted', quote: '"' } as Node).parse('"a"').ok).toBe(true)
+    expect(new Pattern({ kind: 'balanced', open: '(', close: ')', quotes: '' } as Node).parse('(a)').ok).toBe(true)
+  })
+  test('a name is an identifier for a pattern built from nodes too (the engine keys objects by it)', () => {
+    const row: Node = { kind: 'columns', names: ['isAdmin', 'b'], widths: [1, 1], separator: null }
+    const hostile = new Pattern({
+      kind: 'sequence',
+      items: [
+        { kind: 'capture', name: 'a', item: { kind: 'anyChar' } },
+        { kind: 'capture', name: '__proto__', item: row },
+      ],
+    })
+    expect(() => hostile.parse('xyz')).toThrow(PatternError)
+    expect(() => new Pattern({ kind: 'capture', name: 'not a name', item: { kind: 'anyChar' } }).find('x')).toThrow(PatternError)
+    expect(() => new Pattern({ kind: 'columns', names: ['__proto__'], widths: [1], separator: null }).find('x')).toThrow(PatternError)
+  })
+  test('a regex whose group name is too long is refused by the translator, with a code', () => {
+    const source = `(?<${'n'.repeat(LIMITS.name + 1)}>\\d+)`
+    let refusal: unknown
+    try {
+      fromRegex(new RegExp(source))
+    } catch (e) {
+      refusal = e
+    }
+    expect(refusal).toBeInstanceOf(RegexRefusal)
+    expect((refusal as RegexRefusal).code).toBe('capture-name')
+    expect(fromRegex(new RegExp(`(?<${'n'.repeat(LIMITS.name)}>\\d+)`)).find('a12')?.text).toBe('12')
+  })
+})
+
+describe('every column and every failure is paid for', () => {
+  // 0.1.0 and the first fix: a line that ended early visited every remaining column for no steps.
+  test('a fixed-width row costs a step a column, however short the line', () => {
+    const names = Array.from({ length: 500 }, (_, i) => `c${i}`)
+    const row = fromJSON({ kind: 'columns', names, widths: names.map(() => 1), separator: null })
+    expect(row.parse('x').steps).toBeGreaterThanOrEqual(names.length)
+    const rows = fromJSON({ kind: 'separatedBy', item: row.toJSON(), separator: { kind: 'literal', text: '\n' }, min: 0, trailing: true })
+    expect(() => rows.parse('x\n'.repeat(300), { maxSteps: 2_000 })).toThrow(PatternBudgetError)
+  })
+  // Counted, never timed: a failed check used to build its message again each time, a cost the
+  // size of the pattern's own text (a long literal, a long label, a separator's description).
+  const messagesFor = (run: () => unknown): number => {
+    const before = built.messages
+    run()
+    return built.messages - before
+  }
+  test('a failed check builds its message once per node, not once per failure', () => {
+    const long = 'z'.repeat(50_000)
+    const cases: [string, Pattern, string][] = [
+      ['look-behind of a long literal', fromJSON({ kind: 'sequence', items: [{ kind: 'precededBy', item: { kind: 'literal', text: long } }, { kind: 'literal', text: 'q' }] }), 'a'.repeat(2_000)],
+      ['negative look-ahead of a long label', fromJSON({ kind: 'sequence', items: [{ kind: 'notFollowedBy', item: { kind: 'chars', ranges: [[97, 97]], label: long } }, { kind: 'literal', text: 'q' }] }), 'a'.repeat(2_000)],
+      ['a missing separator', pattern.columns(['a', 'b'], { separatedBy: pattern.text('|').oneOf(...Array.from({ length: 200 }, (_, i) => `k${i}`)) }), 'x\n'.repeat(2_000)],
+      ['an unclosed quote', pattern.quoted('"'), '"abc'],
+    ]
+    for (const [name, p, input] of cases) {
+      p.findAll(input, { maxSteps: 1e9 }) // the first run builds each message once
+      expect([name, messagesFor(() => p.findAll(input, { maxSteps: 1e9 }))]).toEqual([name, 0])
+    }
+  })
+  test('a long literal is shown by its start', () => {
+    const r = pattern.text('z'.repeat(5_000)).parse('a')
+    expect(r.ok).toBe(false)
+    expect(r.ok ? '' : r.error.message.length).toBeLessThan(200)
+    expect(r.ok ? '' : r.error.message).toContain('5000 characters')
+  })
+})
+
+describe('capturing(): whether a repetition keeps its items', () => {
+  const cap: Node = { kind: 'capture', name: 'c', item: { kind: 'anyChar' } }
+  const plain: Node = { kind: 'anyChar' }
+  // A wrong answer here loses captures silently: a repetition's value becomes [].
+  test('a capture anywhere inside counts, through every kind that holds a node', () => {
+    const holding: [string, (inner: Node) => Node][] = [
+      ['sequence, last item', (x) => ({ kind: 'sequence', items: [plain, plain, x] })],
+      ['oneOf, last option', (x) => ({ kind: 'oneOf', options: [plain, plain, x] })],
+      ['repeat', (x) => ({ kind: 'repeat', item: x, min: 0, max: null })],
+      ['followedBy', (x) => ({ kind: 'followedBy', item: x })],
+      ['notFollowedBy', (x) => ({ kind: 'notFollowedBy', item: x })],
+      ['precededBy', (x) => ({ kind: 'precededBy', item: x })],
+      ['notPrecededBy', (x) => ({ kind: 'notPrecededBy', item: x })],
+      ['describedAs', (x) => ({ kind: 'describedAs', label: 'l', item: x })],
+      ['startAt', (x) => ({ kind: 'startAt', item: x })],
+      ['until', (x) => ({ kind: 'until', item: x })],
+      ['separatedBy, its item', (x) => ({ kind: 'separatedBy', item: x, separator: plain, min: 0 })],
+      ['separatedBy, its separator', (x) => ({ kind: 'separatedBy', item: plain, separator: x, min: 0 })],
+      ['columns, its separator', (x) => ({ kind: 'columns', names: ['a', 'b'], widths: null, separator: x })],
+    ]
+    for (const [name, wrap] of holding) {
+      expect([name, capturing(wrap(cap))]).toEqual([name, true])
+      expect([name, capturing(wrap(plain))]).toEqual([name, false])
+      // and two levels down
+      expect([name, capturing({ kind: 'sequence', items: [plain, wrap(cap)] })]).toEqual([name, true])
+    }
+    expect(capturing(cap)).toBe(true)
+    for (const kind of ['literal', 'chars', 'anyChar', 'start', 'end', 'lineStart', 'lineEnd', 'quoted', 'balanced', 'indentedBlock', 'number', 'integer'])
+      expect([kind, capturing({ kind } as Node)]).toEqual([kind, false])
+  })
+  test('a captured repetition keeps each item’s captures, wherever in the item they are', () => {
+    const list = (p: Pattern, input: string) => {
+      const r = p.parse(input)
+      return r.ok ? r.captures.list : r.error.message
+    }
+    expect(list(pattern.oneOrMore(pattern.oneOf(pattern.letter(), pattern.digit().as('d'))).as('list'), '1')).toEqual([{ d: '1' }])
+    expect(list(pattern.oneOrMore(pattern.letter().digit().as('d')).as('list'), 'a1b2')).toEqual([{ d: '1' }, { d: '2' }])
+    expect(list(pattern.oneOrMore(pattern.optional(pattern.digit().as('d')).letter()).as('list'), '1ab')).toEqual([{ d: '1' }, 'b'])
+    // nothing captures: the value is the text
+    expect(list(pattern.oneOrMore(pattern.letter().digit()).as('list'), 'a1b2')).toBe('a1b2')
+  })
+})
+
+describe('the meter, at its edges', () => {
+  test('parse and find are metered when the budget stops them, as findAll is', () => {
+    for (const run of [
+      (meter: { steps: number }) => pattern.anyChars().parse('x'.repeat(10_000), { maxSteps: 500, meter }),
+      (meter: { steps: number }) => pattern.anyChars().text('!').find('x'.repeat(10_000), { maxSteps: 500, meter }),
+      (meter: { steps: number }) => pattern.anyChars().text('!').occursIn('x'.repeat(10_000), { maxSteps: 500, meter }),
+    ]) {
+      const meter = { steps: 0 }
+      expect(() => run(meter)).toThrow(PatternBudgetError)
+      expect(meter.steps).toBeGreaterThan(500)
+      expect(meter.steps).toBeLessThanOrEqual(502)
+    }
+  })
+  test('a meter that cannot be added to is refused before the call runs', () => {
+    const p = pattern.anyChars()
+    for (const meter of [Object.freeze({ steps: 0 }), {}, { steps: '5' }, 5, { steps: NaN }])
+      for (const use of [
+        () => p.parse('x', { meter: meter as { steps: number } }),
+        () => p.find('x', { meter: meter as { steps: number } }),
+        () => p.findAll('x', { meter: meter as { steps: number } }),
+      ])
+        expect(use).toThrow(PatternError)
+    // and it must not hide the budget error behind a TypeError
+    expect(() => p.parse('x'.repeat(10_000), { maxSteps: 10, meter: Object.freeze({ steps: 0 }) })).toThrow(PatternError)
+    expect(p.parse('x', { meter: null as unknown as undefined }).ok).toBe(true)
+  })
+})
+

@@ -86,6 +86,31 @@ function fail(ctx: Context, at: number, what: string): null {
   return null
 }
 
+/**
+ * Failure messages, built once per node. A check that fails says what it wanted, and building
+ * that again at every failure made a failed check cost the size of the pattern's own text (a
+ * long literal, a long label, a separator's description), which no step paid for. The same
+ * string each time also means the host hashes it once.
+ */
+const messages = new WeakMap<Node, Map<string | number, string>>()
+/** How many messages have been built, so a test can COUNT that work (it is never timed). */
+export const built = { messages: 0 }
+function said(node: Node, key: string | number, build: () => string): string {
+  let m = messages.get(node)
+  if (!m) messages.set(node, (m = new Map()))
+  let s = m.get(key)
+  if (s === undefined) {
+    built.messages++
+    m.set(key, (s = build()))
+  }
+  return s
+}
+/** What `node` expects, in words: `expectation`, built once. */
+const wants = (node: Node): string => said(node, '', () => expectation(node))
+
+/** A long literal is shown by its start: a message is for a person, not a copy of the pattern. */
+const SHOWN = 60
+
 const merge = (a: Captures | null, b: Captures | null): Captures | null =>
   !a ? b : !b ? a : { ...a, ...b }
 
@@ -100,7 +125,9 @@ function charAt(input: string, pos: number): [number, number] | null {
 export function expectation(node: Node): string {
   switch (node.kind) {
     case 'literal':
-      return JSON.stringify(node.text)
+      return node.text.length > SHOWN
+        ? `${JSON.stringify(node.text.slice(0, SHOWN))}… (${node.text.length} characters)`
+        : JSON.stringify(node.text)
     case 'chars':
       return node.label ?? 'a matching character'
     case 'anyChar':
@@ -138,14 +165,6 @@ function hasText(ctx: Context, text: string, pos: number): boolean {
   return ctx.input.startsWith(text, pos)
 }
 
-/** A node's description, worked out once: a failure message must not cost the pattern's size each time. */
-const descriptions = new WeakMap<Node, string>()
-function described(node: Node): string {
-  let d = descriptions.get(node)
-  if (d === undefined) descriptions.set(node, (d = describeNode(node)))
-  return d
-}
-
 const isDigit = (c: number) => c >= 48 && c <= 57
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
@@ -175,12 +194,12 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         : got === t
       return ok
         ? { end: pos + t.length, caps: null, value: got }
-        : fail(ctx, pos, expectation(node))
+        : fail(ctx, pos, wants(node))
     }
     case 'chars': {
       const c = charAt(input, pos)
       if (!c || inRanges(node.ranges, c[0]) === !!node.negated)
-        return fail(ctx, pos, expectation(node))
+        return fail(ctx, pos, wants(node))
       return {
         end: pos + c[1],
         caps: null,
@@ -262,14 +281,14 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       ctx.quiet--
       return h
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, expectation(node.item))
+        : fail(ctx, pos, wants(node.item))
     }
     case 'notFollowedBy': {
       ctx.quiet++
       const h = match(node.item, ctx, pos)
       ctx.quiet--
       return h
-        ? fail(ctx, pos, `not ${expectation(node.item)}`)
+        ? fail(ctx, pos, said(node, 'not', () => `not ${expectation(node.item)}`))
         : { end: pos, caps: null, value: '' }
     }
     case 'precededBy':
@@ -294,7 +313,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       const want = node.kind === 'precededBy'
       return seen === want
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, `a position ${want ? '' : 'not '}after ${expectation(node.item)}`)
+        : fail(ctx, pos, said(node, 'look', () => `a position ${want ? '' : 'not '}after ${expectation(node.item)}`))
     }
     case 'capture': {
       const h = match(node.item, ctx, pos)
@@ -320,21 +339,21 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     case 'start':
       return pos === 0
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, expectation(node))
+        : fail(ctx, pos, wants(node))
     case 'end':
       return pos === input.length
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, expectation(node))
+        : fail(ctx, pos, wants(node))
     // A line break is \r\n, \n or \r, the same three `lineBreak` matches, and never the middle of
     // a \r\n: so a file's lines are the same whichever convention wrote it.
     case 'lineStart':
       return pos === 0 || input[pos - 1] === '\n' || (input[pos - 1] === '\r' && input[pos] !== '\n')
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, expectation(node))
+        : fail(ctx, pos, wants(node))
     case 'lineEnd':
       return pos === input.length || input[pos] === '\r' || (input[pos] === '\n' && input[pos - 1] !== '\r')
         ? { end: pos, caps: null, value: '' }
-        : fail(ctx, pos, expectation(node))
+        : fail(ctx, pos, wants(node))
     case 'startAt': {
       const known = ctx.skips?.get(node)
       let found = -1
@@ -354,7 +373,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         }
         ;(ctx.skips ??= new Map()).set(node, { from: pos, at: found })
       }
-      if (found < 0) return fail(ctx, input.length, expectation(node.item))
+      if (found < 0) return fail(ctx, input.length, wants(node.item))
       const start = node.after ? match(node.item, ctx, found)!.end : found
       return { start, end: start, caps: null, value: '' }
     }
@@ -369,11 +388,11 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       } finally {
         ctx.quiet--
       }
-      return fail(ctx, input.length, expectation(node.item))
+      return fail(ctx, input.length, wants(node.item))
     }
     case 'quoted': {
       const q = node.quote
-      if (!hasText(ctx, q, pos)) return fail(ctx, pos, expectation(node))
+      if (!hasText(ctx, q, pos)) return fail(ctx, pos, wants(node))
       let at = pos + q.length
       let inner = ''
       while (at < input.length) {
@@ -398,11 +417,11 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         inner += input[at]
         at++
       }
-      return fail(ctx, at, `a closing ${q}`)
+      return fail(ctx, at, said(node, 'close', () => `a closing ${q}`))
     }
     case 'balanced': {
       const { open, close, quotes, escape } = node
-      if (!hasText(ctx, open, pos)) return fail(ctx, pos, expectation(node))
+      if (!hasText(ctx, open, pos)) return fail(ctx, pos, wants(node))
       let at = pos + open.length
       let depth = 1
       while (at < input.length) {
@@ -436,7 +455,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         }
         at++
       }
-      return fail(ctx, at, `a closing ${close}`)
+      return fail(ctx, at, said(node, 'close', () => `a closing ${close}`))
     }
     case 'separatedBy': {
       const items: unknown[] = []
@@ -465,11 +484,12 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     }
     case 'columns': {
       const isBreak = (at: number) => at >= input.length || input[at] === '\n' || input[at] === '\r'
-      if (isBreak(pos)) return fail(ctx, pos, expectation(node)) // an empty line is not a row
+      if (isBreak(pos)) return fail(ctx, pos, wants(node)) // an empty line is not a row
       const row: Record<string, string> = {}
       const texts: Texts = {}
       let at = pos
-      for (let i = 0; i < node.names.length; i++) { // charged: by the scans inside
+      for (let i = 0; i < node.names.length; i++) {
+        step(ctx) // one a column, whatever it holds: a line that ends early still visits each remaining column
         const name = node.names[i]!
         const from = at
         if (node.widths) {
@@ -494,7 +514,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
           texts[name] = row[name] = input.slice(from, at)
           if (!last) {
             const sep = match(node.separator!, ctx, at)
-            if (!sep) return fail(ctx, at, `${described(node.separator!)} before ${node.names[i + 1]}`)
+            if (!sep) return fail(ctx, at, said(node, i, () => `${describeNode(node.separator!)} before ${node.names[i + 1]}`))
             at = sep.end
           }
         }
@@ -506,7 +526,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       const lineBreakAt = (at: number) =>
         input.startsWith('\r\n', at) ? 2 : input[at] === '\n' || input[at] === '\r' ? 1 : 0
       if (!lineBreakAt(pos) || (input[pos] === '\n' && input[pos - 1] === '\r'))
-        return fail(ctx, pos, expectation(node))
+        return fail(ctx, pos, wants(node))
       let lineStart = pos
       while (lineStart > 0 && input[lineStart - 1] !== '\n' && input[lineStart - 1] !== '\r') {
         step(ctx)
@@ -546,7 +566,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         blanks = []
         end = to
       }
-      if (end < 0) return fail(ctx, pos, expectation(node))
+      if (end < 0) return fail(ctx, pos, wants(node))
       // The value is the lines with their common indentation removed, so it can be parsed again.
       const texts = lines.map(([a, b]) => input.slice(a, b))
       let common: string | null = null
@@ -582,7 +602,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
           step(ctx)
           at++
         }
-      if (at === intStart) return fail(ctx, pos, expectation(node))
+      if (at === intStart) return fail(ctx, pos, wants(node))
       if (node.kind === 'number') {
         if (input[at] === '.' && isDigit(input.charCodeAt(at + 1))) {
           step(ctx)

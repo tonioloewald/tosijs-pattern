@@ -137,15 +137,29 @@ Every node visit and every character a loop consumes is one step. Exceeding the 
 
 ## A step is a bounded amount of work (2026-12-08)
 
-The step budget bounds a call's cost only if no single step can be made expensive. So what a
-pattern holds is limited (`LIMITS` in `nodes.ts`: a delimiter 32 characters, 8 quote characters
-for `balanced`, a name 100), in the builder and in `fromJSON`; a scan charges each character as
-it reads it, never afterwards. Measured 2026-12-08 with the worst delimiters the limits allow:
-79 to 100 ns a step on Node 22 against 22 for a plain repetition, and 15 on Bun 1.4 (before the
-limits, a 100,000-character delimiter cost 100 µs a step on Node). A new node kind that
-tests pattern-supplied text against the input says what bounds that text. What a host engine
-does with the result is outside this: a captured text is a slice of the input and keeps it
-alive, as a regex capture does; a caller that must not hold the input copies what it keeps.
+The step budget bounds a call's cost only if no single step can be made expensive by what the
+pattern holds. Three rules keep that true, each found by measurement:
+
+- **What the engine tests at every position is short.** `LIMITS` (in `nodes.ts`): a delimiter is
+  at most 64 UTF-16 code units, `balanced` skips at most 8 quote characters, a name is at most
+  100. Refused in the builder and `fromJSON`, by `fromRegex` with a code, and at every
+  pattern's first use, so no way of making a pattern skips them. A literal has no limit: it is
+  charged by its length.
+- **Every unit of work is a step, charged as it is done.** A scan charges each character as it
+  reads it, never afterwards, and a loop over what the pattern lists (a row's columns) charges
+  each item. `pattern.test.ts` reads the engine and fails on a loop with no charge; a comment
+  saying a loop is "charged elsewhere" has been wrong once, so prefer the charge.
+- **A failed check builds nothing.** Its message is built once per node and reused, so a failure
+  never costs the size of the pattern's own text. Counted in `limits.test.ts`.
+
+Measured 2026-12-08 with the worst delimiters the limits allow: 120 to 158 ns a step on Node 22
+against 22 for a plain repetition, and 17 to 18 on Bun 1.4 against 29. Before the limits, a
+100,000-character delimiter cost 100 µs a step on Node. A new node kind that tests
+pattern-supplied text against the input says what bounds that text.
+
+What a host engine does with a RESULT is outside this: a captured text is a slice of the input
+and keeps it alive, as a regex capture does. A caller that must not hold the input copies what
+it keeps.
 
 ## Reviews live in `reviews/`, not `docs/`
 

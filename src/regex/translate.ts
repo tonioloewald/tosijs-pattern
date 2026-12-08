@@ -27,7 +27,7 @@
 import type { Node, Ranges } from '../nodes'
 import { complement, intersect, union, sameRanges, rangeString } from '../chars'
 import { Pattern, NOUNS, WORD_BOUNDARY } from '../pattern'
-import { fixedWidth } from '../nodes'
+import { fixedWidth, LIMITS } from '../nodes'
 import { parseRegex, RegexRefusal, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -213,6 +213,8 @@ class Translator {
           throw new RegexRefusal('capture-in-lookahead', n.at, `group ${n.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
         if (inList)
           throw new RegexRefusal('capture-in-repetition', n.at, `group ${n.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
+        if (n.name.length > LIMITS.name)
+          throw new RegexRefusal('capture-name', n.at, `the group's name is ${n.name.length} characters, and a capture's name is at most ${LIMITS.name}`, 'Give the group a shorter name')
         return { kind: 'capture', name: n.name, item: this.translate(n.item, k, inList, inLook) }
       }
       case 'alt':

@@ -4,30 +4,45 @@
 
 ### Changed (breaking, towards the budget meaning what it says)
 
-- **What a pattern may hold is bounded** (`LIMITS`, exported from the node types): a delimiter
-  (a quote, an opening or closing delimiter, an escape) is at most 32 characters, `balanced`
-  skips at most 8 quote characters, and a capture or column name is at most 100. The builder
-  and `fromJSON` refuse past them, `fromJSON` with the path. Real delimiters are short (`"""`,
-  `<!--`, `<![CDATA[`); a pattern that used a longer one is refused where it is built.
+- **What a pattern may hold is bounded** (`LIMITS`, exported from the package). A delimiter (a
+  quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code units, `balanced`
+  skips at most 8 quote characters, and a capture or column name is at most 100.
+  - The builder and `fromJSON` refuse past them where the pattern is made, `fromJSON` with the
+    path. `fromRegex` refuses a longer group name with the code `capture-name`.
+  - Every pattern is also checked when it is FIRST USED, so one built from nodes directly
+    (`new Pattern(node)`) is refused there, and so is a name that is not an identifier.
+  - A pattern saved from 0.1.0 with a longer delimiter is refused by `fromJSON`. Match a longer
+    marker as text, which is charged by its length: `pattern.text(open)…until(close)`.
+- **Some step counts rise**, so a call that just fitted its budget can now exceed it:
+  `number()` and `integer()` count one more step for an attempt that fails after a `-`, and a
+  fixed-width `columns` row counts one more step a column.
+- A long literal in an error message is shown by its first 60 characters and its length.
 
 ### Fixed
 
-- A step is now a bounded amount of work. The engine tests a delimiter at every position it
-  scans and looks each character up among `balanced`'s quote characters, each for one step, so
-  a pattern could make one step cost as much as it liked and the step budget bounded nothing.
-  The limits above close that.
+- Three things a pattern supplies could make ONE counted step cost as much as the pattern
+  liked, so the step budget did not bound the work:
+  - a delimiter, which the engine tests at every position it scans, and `balanced`'s quote
+    characters, which it looks each character up in (the limits above);
+  - the columns of a fixed-width row, all visited for nothing when a line ends early (each
+    column is now a step);
+  - the message of a failed check, built again at every failure from the pattern's own text: a
+    long literal in a look-behind, a long label, a separator's description (each is now built
+    once per node).
 - `number()` and `integer()` charge each character as they read it. They charged after the
-  scan, so a long run of digits was read whole whatever the budget.
-- A sequence no longer copies every earlier capture again for each item, a repetition whose
-  items cannot capture keeps nothing per item, and a failed row of `columns` no longer
-  describes its separator afresh each time.
+  scan, so a long run of digits was read whole whatever the budget; the budget error now reports
+  the budget plus one.
+- Less work for the same results: a sequence no longer copies every earlier capture again for
+  each item, and a repetition whose items cannot capture keeps nothing per item.
 
 ### Added
 
 - **`meter`**, an option on every operation: an object of yours (`{ steps: 0 }`) that the call
   adds its steps to, however it ends, a budget error included. `parse` already reported its
-  steps; `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did not, so a
-  caller that bills for work could not.
+  steps; `matches`, `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did
+  not, so a caller that bills for work could not. A meter the call could not add to (frozen, or
+  with no number in `steps`) is refused before the call runs.
+- `LIMITS`, the three numbers above, frozen.
 
 ## [0.1.0] - 2026-12-08
 
