@@ -14,11 +14,12 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   delimiter (a quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code
   units; `balanced` skips at most 8 quote characters; a capture or column name is at most 100; a
   pattern nests at most 200 deep, and written out is at most 1,000,000 nodes, a piece used in
-  two places counted twice (`p = pattern.oneOf(p, p)` doubles it each time, and twenty of them
-  are refused: such a pattern could be run and could not be described or saved). The builder
-  and `fromJSON` hold to the same five, so whatever the builder makes reads back from its own
-  JSON. Match a longer marker as text, which is charged by its length:
-  `pattern.text(open)…until(close)`.
+  two places counted twice. `p = pattern.oneOf(p, p)` doubles that each time, and the nineteenth
+  is refused: such a pattern could be run and could not be described or saved. The cost is
+  real: a grammar unrolled by reusing a piece (a JSON-like value 16 levels deep, which 0.1.0
+  built) is refused, and so is a choice of more than a million options. Every way of making a
+  pattern holds to the same five, so whatever is made reads back from its own JSON. Match a
+  longer marker as text, which is charged by its length: `pattern.text(open)…until(close)`.
 - **Every pattern comes in by one door.** `new Pattern(node)` now reads and validates what it is
   given exactly as `fromJSON` does, and is built from what the validator returns: a node of the
   wrong shape, a field of the wrong type, a name that is not an identifier, or anything past a
@@ -26,7 +27,15 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   use). The builder and `fromRegex` make their patterns the same way, so a builder call can
   now be refused with a path (`$.item: nested deeper than 200`). The objects you pass are left
   alone (they were frozen in place). A pattern saved from 0.1.0 with a delimiter over 64 is
-  refused by `fromJSON`.
+  refused by `fromJSON`. For a node written by hand, `new Pattern(node)` now does what
+  `fromJSON` does:
+  - a flag (`caseless`, `negated`, `after`, `trailing`) is `true`, or `false`, `null` or absent;
+    anything else is refused (0.1.0 took any truthy value as on);
+  - a range written backwards (`[122, 97]`) is refused (0.1.0 kept it, and it matched nothing);
+  - `repeat` needs its `max`, a number or `null`; a class needs a range; a sequence an item; a
+    choice two options;
+  - ranges are sorted and merged, fields the library does not know are dropped, defaults are
+    filled in, and the fields come back in one order.
 - **A replacement's output counts as steps**: one a character and one a piece, and a template's
   length once when it is first read. A replacement that is neither a string nor a function is
   refused (it was converted, or ran the count backwards). `replaceAll` and `replaceFirst` can now end in
@@ -39,10 +48,18 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   past them, or when the pattern a regex becomes would nest deeper than 200, or when
   translating it is too much work (a very large set under the `i` flag, many different times),
   or for a repetition count that is not a safe integer (`a{99999999999999999999}` became a
-  pattern that could not be saved), with the code `too-large`. A group name a capture cannot have is refused with the code `capture-name`:
-  `__proto__` (which built a pattern that lost the capture), a name over 100 characters, and a
-  name that is not ASCII (`(?<café>…)` worked in 0.1.0; a capture's name is an ASCII identifier
-  everywhere else). `RefusalCode` has those two new members.
+  pattern that could not be saved), or when the pattern it becomes is over a million nodes
+  written out (eighteen lazy quantifiers in a row: each writes what follows it twice), with the
+  code `too-large`. A group name a capture cannot have is refused with the code
+  `capture-name`: `__proto__`, a name over 100 characters, and a name that is not ASCII
+  (`(?<café>…)` worked in 0.1.0; a capture's name is an ASCII identifier everywhere else).
+  `RefusalCode` has those two new members.
+- **`fromRegex` and lazy quantifiers.** One inside a lookbehind is read as greedy, which means
+  the same there, and a lookbehind whose length then varies is refused: `(?<=abc*?)` was
+  translated as `(?<=ab)`, which misses the position after `abc`. A lazy capture inside a
+  lookahead or a repetition (`(?=(a*?))`, `(?:(a+?)b)+`) is refused with the code any capture
+  there gets; it was returned as a pattern that threw on first use. For a regex refused for
+  more than one reason, the reason reported can differ from 0.1.0's.
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
@@ -50,7 +67,9 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - Messages say less at length. A parse error's message names up to 12 of the things it expected
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
-  bad template's "unclosed {" show the start of what was wrong, not all of it.
+  bad template's "unclosed {" show the start of what was wrong, not all of it; a look-behind
+  refusal and a missing column separator describe a small piece and name a large one by its
+  kind ("and oneOf varies", "sequence before b").
 
 ### Fixed
 
@@ -61,16 +80,20 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   - the columns of a fixed-width row, all visited for nothing when a line ends early;
   - the message of a failed check, built again at every failure from the pattern's own text (a
     long literal in a look-behind, a long label, a separator's description);
-  - captures, copied again by every capture and every sequence above them;
-  - a character class with very many ranges, searched as a list of pairs (now one flat table);
-  - the line and column of a failed `parse`, found by searching for each line break in turn.
+  - captures, copied again by every capture and every sequence above them.
+- **Two worst cases are smaller.** A character class of 200,000 ranges cost 860 ns a character
+  on Bun (a search through a list of pairs) and costs 100 (one flat table). The line and column
+  of a failed `parse` are found in one pass, which is several times quicker than before on text
+  that is mostly line breaks and several times slower on ordinary text (about a nanosecond a
+  character, once).
 - **Reading a pattern is linear in what is given.** It was exponential for a look-behind over
   nested choices (about 2 KB of JSON took hours in `fromJSON`) and for a sub-pattern used in two
   places at each level (`p = pattern.oneOf(p, p)`), and quadratic in a sequence's captures. A
   pattern that contains itself is refused.
 - **Reading many patterns stays as fast as reading one.** What the library works out about a
-  node is kept on the node (a hidden, non-enumerable property), not in tables shared by every
-  pattern in the process, which slow down on V8 once they hold a few million entries.
+  node is kept on the node, in a private field nothing outside the library can read or write,
+  not in tables shared by every pattern in the process, which slow down on V8 once they hold a
+  few million entries.
 - **A node of the wrong type could switch the budget off.** A literal whose `text` was an object
   with a `length` ran the step count backwards or stopped it counting.
 - `number()` and `integer()` charge each character as they read it. They charged after the scan,
@@ -79,8 +102,14 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   engine.
 - `fromRegex` translated the inside of a look-behind with options twice at each level, searched
   the whole source for every `\k`, overflowed the stack on a very long group, compared every
-  pair of an alternation's options (a second for 5,000), and looked at every character of a
-  large set under the `i` flag each time the set appeared.
+  pair of an alternation's options (a second for 5,000), joined their sets one at a time (eight
+  seconds for 20,000 that do not merge), and looked at every character of a large set under the
+  `i` flag each time the set appeared. Its set work is now counted, so a shape that is still
+  slow is refused instead of run.
+- `fromRegex` made a character class with no ranges for `[]` and for a lazy `[^]` (`[^]*?x`): a
+  node no pattern may hold, whose JSON `fromJSON` refused and whose `toCode()` did not run. An
+  empty class is now a piece that never matches, a lazy `[^]` is `until(x)`, and an option that
+  can never match is left out of a choice.
 - A `quoted` value is built from slices of the input, joined once (it was built a character at a
   time).
 

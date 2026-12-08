@@ -104,7 +104,7 @@ on one condition: what it looks for always matches the same number of characters
 work is a constant of the pattern, and a search stays linear in the text. A look-behind of
 varying length would have to try every start before the position: a scan per position,
 quadratic in a search. That is refused everywhere a pattern can come from (the builder,
-`fromJSON`, the first use of a hand-built node), with what to write instead. Inside a
+`fromJSON`, `new Pattern` on a hand-built node), with what to write instead. Inside a
 look-behind, a lookahead must be fixed-length too, so nothing in it scans without bound.
 
 Exactness for the translator: if every way `x` can match has the same length, every match ending
@@ -139,8 +139,15 @@ Every node visit and every character a loop consumes is one step. Exceeding the 
 
 "Run a pattern from someone you do not trust, under a step budget" is true only if every piece
 of work a call does is either counted as steps or bounded some other way. 0.1.0 counted the
-engine's matching loop and nothing else; three rounds of review of the fix found the rest. The
-rules, each with the test or measurement that holds it (revised 2026-12-09):
+engine's matching loop and nothing else; four rounds of review of the fix found the rest.
+
+**Who this is for.** The pattern is the thing not trusted: DATA, as JSON or as objects copied
+from somewhere, or a regex source. Code that runs in your realm is another matter. It can
+replace `Array.isArray` or import this package's files by path, and no library holds against
+that; what the library does is give such code no shortcut of its own (no flag it can catch
+open, no mark it can forge, no record it can reach).
+
+The rules, each with the test or measurement that holds it (revised 2026-12-10):
 
 1. **One door, and no other.** Every pattern is read by `admit` (`admit.ts`): `fromJSON`,
    `new Pattern(node)`, the builder and the regex translator alike. It checks every field's
@@ -150,37 +157,45 @@ rules, each with the test or measurement that holds it (revised 2026-12-09):
    that ran in that moment (a getter on an option, a proxy trap) could have a node of its own
    taken unread. The only nodes sealed without being read now are constants written in the
    source and the sequence that holds a pattern's steps; a test lists every such site
-   (`admission.test.ts`). Because the builder goes through the door, a limit cannot be something
-   one enforces and the other does not, so whatever the builder makes reads back from its JSON.
+   (`admission.test.ts`). Because everything goes through the door, a limit cannot be something
+   one route enforces and another does not, so whatever is made reads back from its JSON. That
+   had a price worth knowing: the regex translator had been making nodes the door refuses (a
+   class with no ranges), and its regexes were refused until it stopped.
 2. **Reading a pattern is linear, because no budget covers it.** An object used in several
    places is admitted once and a cycle is refused; every analysis of a node (`fixedWidth`,
-   `capturing`, its height and size, the capture, skip and look-behind checks) is worked out
-   once per node; depth is at most 200 for every pattern, since the engine and each check
-   recurse once a level. A refused pattern is refused the same way again without re-checking.
-   Held by COUNTING the work (`counted` in `nodes.ts`) at a size where the old behaviour is
-   thousands of times the bound but still finishes, so a regression fails a test instead of
-   hanging the run.
-3. **What is known about a node is kept on the node.** A hidden record (a symbol key, not
-   enumerable, tied to the one object it is on), never a table keyed by node. V8's weak tables
-   slow sharply past about two million keys, and those tables were the whole process's: one
-   three-million-node pattern took 38 s to read, and a hundred large ones slowed every pattern
-   read after them. A test fails on a `WeakMap` or `WeakSet` keyed by node, and
-   `scripts/step-cost.mjs` reads 200 patterns in a row and requires the last to cost what the
-   first did.
+   `capturing`, its height and size, the capture and skip checks) is worked out once per node;
+   depth is at most 200 for every pattern, since the engine and each check recurse once a
+   level. A refused pattern is refused the same way again without re-checking. Held by COUNTING
+   the work (`counted` in `nodes.ts`) at a size where the old behaviour is thousands of times
+   the bound but still finishes, so a regression fails a test instead of hanging the run.
+3. **What is known about a node is kept on the node, where only the library can reach it.** A
+   private field, put on the node by a class that returns the object it is given (`slot` in
+   `nodes.ts`). Two earlier homes were wrong. Weak tables keyed by node slow sharply on V8 past
+   about two million keys, and they were the whole process's: one three-million-node pattern
+   took 15 s to read and 23 s more to use, and a hundred large ones slowed every pattern read
+   after them. A property under a symbol is listed by `Object.getOwnPropertySymbols`, so anyone
+   holding a node could mark an object of their own as checked, or change what the library
+   believed about a real node. A test fails on any weak table in the source and on any key a
+   caller can reach, and `scripts/step-cost.mjs` reads 200 patterns in a row and requires the
+   last to cost what the first did.
 4. **A pattern written out is at most 1,000,000 nodes** (`LIMITS.size`), a piece used in two
    places counted twice. `p = pattern.oneOf(p, p)` adds one node to the pattern and doubles what
    `describe()`, `toCode()` and its JSON write; forty of them could not be written at all. The
-   limit is what bounds those three (about 80 ms at half the limit), and it makes "reads back
-   from its own JSON" true of every pattern. Reading stops at the millionth object.
+   limit bounds those three (about 80 ms at half the limit), bounds any walk of a pattern that
+   forgets to remember what it has seen, and makes "reads back from its own JSON" true of every
+   pattern. Reading stops at the millionth object. It refuses honest patterns too: with no
+   recursion, reuse is how nesting is written, and a JSON-like value unrolled 16 levels deep is
+   over the limit (0.1.0 built it). Limiting only the writing was the alternative; it would
+   keep those and leave every later walk of a pattern to be got right one at a time, which is
+   what failed twice.
 5. **A step is a bounded amount of work.** What the engine tests at every position is short
    (`LIMITS`: a delimiter 64 units, 8 quote characters, a name 100); a scan charges each
    character as it reads it and a loop over what the pattern lists charges each item (a test
    reads the engine and fails on a loop with no charge; a comment saying a loop is "charged
    elsewhere" has been wrong once, so prefer the charge); a hit owns its captures, so they are
    added to in place and never copied per level; a character class of sixteen ranges or more is
-   searched as one flat table of numbers (a list of 200,000 pairs cost 850 ns a character on
-   Bun). The last two change no result and no step count, so no test can see their cost:
-   `scripts/step-cost.mjs` is what holds them.
+   searched as one flat table of numbers. The last two change no result and no step count, so
+   no test can see their cost: `scripts/step-cost.mjs` is what holds them.
 6. **A failed check builds nothing.** Its message is built once per node, bounded in length, and
    reused; a piece is described in full only when it is small (64 nodes written out) and named
    by its kind otherwise. (Counted in `limits.test.ts`.) A failed `parse` finds its line and
@@ -188,24 +203,32 @@ rules, each with the test or measurement that holds it (revised 2026-12-09):
 7. **What a call builds besides the match is steps too.** A replacement's output is charged a
    step a character. The replacement is a string or a function: anything else with a `length`
    ran the count backwards.
-8. **A front end is capped.** `fromRegex` runs before any pattern exists: it translates each
-   part once, reads at most 100,000 characters and 200 levels, refuses a count that is not a
-   safe integer, and counts its own work (a code point looked at under the `i` flag; 4,000,000
-   at most). Options are checked against each other in one sweep. A 20,000-option alternation
-   translates in about 60 ms.
+8. **A front end is capped, and its work is counted.** `fromRegex` runs before any pattern
+   exists. It reads at most 100,000 characters and 200 levels, refuses a count that is not a
+   safe integer, and translates each part once. Reading and translating share one count of
+   work (a code point looked at under the `i` flag, a range of a set handled, a part
+   translated; 4,000,000 at most), because the length of a regex does not bound what it asks
+   for: 20,000 options that do not merge took eight seconds. The shapes found are fixed (that
+   one takes 40 ms now, and counts two units a character), and one is left that the count
+   stops: several thousand optional items in a row, each adding to what may come next, is
+   refused in about 0.2 s. Every refusal is a `RegexRefusal` with a code, and a pattern it
+   returns passes the checks a pattern gets on first use (a test runs a list of awkward regexes
+   through both).
 
 `scripts/step-cost.mjs` measures the hostile shapes, with a ceiling of 40 times a plain step and
-2 s to read a pattern. On 2026-12-09 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
+2 s to read a pattern. On 2026-12-10 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
 the worst step cost 13 times that on Node (a 64-unit delimiter tested at every position: Node
 compares strings a unit at a time) and 4 times on Bun. Reading and first use of a 900,000-option
-choice took 0.5 to 0.8 s, and of 200,000 captures 0.3 s; the shapes that were exponential took
-under 1 ms. Before: a 100,000-character delimiter cost 100 µs a step on Node, and 2 KB of nested
-choices did not finish.
+choice took 0.4 to 0.8 s, and of 200,000 captures 0.2 to 0.3 s; the shapes that were exponential
+took a few milliseconds at most. Before: a 100,000-character delimiter cost 100 µs a step on
+Node, and 2 KB of nested choices did not finish.
 
 What is NOT covered, and is the caller's:
-- **The count can pass `maxSteps` by the length of one literal.** A literal is charged whole
-  before it is compared, so a run stops at most that far past its budget, never further. A
-  caller that needs the bound exact subtracts its pattern's longest literal.
+- **The count can pass `maxSteps` by the length of the one thing being charged when it stops.**
+  A literal is charged whole before it is compared, and a replacement piece (a template, an
+  inserted capture, what a function returned) before it is added. A run stops at most that far
+  past its budget, never further. A caller that needs the bound exact allows for its pattern's
+  longest literal and its longest replacement.
 - **Memory a result holds.** A captured text is a slice of the input and keeps it alive, as a
   regex capture does. `findAll` keeps a record per match, about 200 bytes for each step it
   spends at worst: 2 GB at the default budget of ten million steps. A caller that bounds memory
@@ -215,9 +238,13 @@ What is NOT covered, and is the caller's:
   n² (8,000 calls: half a second on Node and seven on Bun, where a frozen list is slow to copy;
   0.1.0 took 0.35 s and 7.7 s). Patterns are short. A host that lets untrusted code CALL the
   builder charges each call the number of steps in the chain it extends.
-- **The size of what it is given.** Reading is linear, not free: about half a microsecond and
-  600 bytes a node on both engines, so the largest pattern allowed takes about half a second
-  and half a gigabyte to read. A host that takes patterns as JSON text caps the text.
+- **The size of what it is given.** Reading is linear, not free: 0.2 to 0.5 microseconds a
+  node, and about 250 bytes a node while it reads (160 to 180 kept), so the largest pattern
+  allowed takes up to half a second and a quarter of a gigabyte. A literal has no limit of its
+  own. A host that takes patterns as JSON text caps the text.
+- **`describe()` and `toCode()` of long text under deep nesting.** They build their answer a
+  level at a time, so a 20 MB literal 199 levels down is copied 199 times (a second on Node).
+  Their cost is at most the pattern's depth times its text, and JSON has no such factor.
 - **The rest of the input after `replaceFirst`'s match** is copied into the result uncounted, at
   the speed memory copies.
 

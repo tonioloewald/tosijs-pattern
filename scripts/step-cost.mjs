@@ -42,6 +42,8 @@ async function measure(entry) {
     }
     return { name, steps: meter.steps, ms: performance.now() - t }
   }
+  /** `n` characters two code points apart, so no two of them join into a range. */
+  const apart = (n, offset = 0) => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + i * 2 + offset))
   /** A shape whose pattern and text take time to make: made first, so only the run is timed. */
   const prepared = (name, prepare) => run(name, prepare())
   const D = LIMITS.delimiter
@@ -141,6 +143,19 @@ async function measure(entry) {
     run('fromRegex: \\k five thousand times', () => fromRegex('\\k'.repeat(5_000))),
     run('fromRegex: 20,000 options with more after them', () => fromRegex(`(?:${Array.from({ length: 20_000 }, (_, i) => String.fromCodePoint(0x4e00 + i) + 'x').join('|')})z`)),
     run('fromRegex: one 196,608-character set, 476 times, under iu', () => fromRegex('[\\u{20000}-\\u{4FFFF}]'.repeat(476), 'iu')),
+    // Options whose first characters do not merge into one range: each of these was 4 to 13 s.
+    run('fromRegex: 20,000 one-character options that do not merge, then more', () => fromRegex(`(?:${apart(20_000).join('|')})x`)),
+    run('fromRegex: 40,000 one-character options, shuffled, then more', () => fromRegex(`(?:${apart(40_000).map((c, i, all) => all[(i * 7919) % all.length]).join('|')})x`)),
+    run('fromRegex: 20,000 options, the last empty, before a class of 10,500 characters', () => fromRegex(`(?:${apart(20_000).join('|')}|)[${apart(10_500, 1).join('')}]`)),
+    // Still quadratic, and stopped by the translator's count of its own work.
+    run('fromRegex: refusing 10,000 optional characters in a row', () => {
+      try {
+        fromRegex(`${apart(10_000).map((c) => c + '?').join('')}x`)
+        throw new Error('this regex was expected to be refused')
+      } catch (e) {
+        if (e.code !== 'too-large') throw e
+      }
+    }),
   ]
   // Many patterns read and used one after another: the last must cost what the first did. With
   // tables keyed by node this climbed fifty-fold on Node, for every later pattern in the process.
