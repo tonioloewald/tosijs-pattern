@@ -84,13 +84,23 @@ const LONG_S = 0x17f
 export const MAX_REGEX_SOURCE = 100_000
 
 /**
- * The most work the translator does on one regex, in units of a code point looked at or a pair
- * of ranges compared. The size limit bounds what is READ; a short regex can still ask for a lot
- * (the i flag over a large set looks at every character in it), so the work is counted too.
+ * The most work reading and translating one regex may take, in units of a code point looked at,
+ * a range of a set handled, or a part translated. The size limit bounds what is READ; a short
+ * regex can still ask for a lot (the i flag over a large set looks at every character in it; a
+ * long alternation before a large set compares each with the other), so the work is counted.
  */
 export const MAX_TRANSLATION_WORK = 4_000_000
+/** The count for the regex being read: `parseRegex` starts it, and the translator adds to it. */
+export const budget = { work: 0 }
+/** Count work, and refuse the regex when it passes the limit. */
+export function spend(n: number, at = 0): void {
+  budget.work += n
+  if (budget.work > MAX_TRANSLATION_WORK)
+    throw new RegexRefusal('too-large', at, 'this regex is too much work to translate (very large sets or very many options, compared with each other)', 'Narrow the sets, drop the i flag where case does not matter, or split the regex')
+}
 
 export function parseRegex(source: string, flagString: string): { ast: RNode; flags: Flags } {
+  budget.work = 0
   if (source.length > MAX_REGEX_SOURCE)
     throw new RegexRefusal('too-large', 0, `the regex is ${source.length} characters, and the translator reads at most ${MAX_REGEX_SOURCE}`, 'Split it, or write the pattern directly')
   for (const f of flagString) {
@@ -118,15 +128,8 @@ class Parser {
   pos = 0
   groups = 0
   depth = 0
-  work = 0
   /** Sets already checked under the i flag, so the same set many times is one check. */
   readonly #folded = new Set<string>()
-  /** Count translation work, and refuse when it passes the limit. */
-  spend(n: number, at: number): void {
-    this.work += n
-    if (this.work > MAX_TRANSLATION_WORK)
-      throw new RegexRefusal('too-large', at, 'this regex is too much work to translate (a very large set under the i flag, many times over)', 'Narrow the set, or drop the i flag where case does not matter')
-  }
   /** Whether the source has a named group, which decides what `\\k` means: worked out once. */
   #named: boolean | undefined
   get named(): boolean {
@@ -356,7 +359,7 @@ class Parser {
         // Every character of the range is looked at: once per range, however often it is written.
         const key = `${a}-${b}`
         if (this.#folded.has(key)) continue
-        this.spend(b - Math.max(a, 128) + 1, at)
+        spend(b - Math.max(a, 128) + 1, at)
         for (let cp = Math.max(a, 128); cp <= b; cp++) {
           if (this.flags.u && (cp === KELVIN || cp === LONG_S)) continue
           const ch = String.fromCodePoint(cp)

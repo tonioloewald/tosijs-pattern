@@ -1,11 +1,11 @@
 /**
  * The one door a pattern comes in by.
  *
- * `fromJSON` and `new Pattern(node)` both hand what they were given to `admit`, which checks
- * every field against the closed set of node kinds (`nodes.ts`) and the limits (`LIMITS`), and
- * builds the pattern's nodes itself from what it read. Nothing the caller passed is kept, so a
- * field of the wrong type cannot reach the engine. The builder's own nodes are `adopt`ed instead:
- * they are made by this library, so they are frozen and recorded, not re-read.
+ * `fromJSON`, `new Pattern(node)`, the builder and the regex translator all hand what they have
+ * to `admit`, which checks every field against the closed set of node kinds (`nodes.ts`) and the
+ * limits (`LIMITS`), and builds the pattern's nodes itself from what it read. Nothing passed in
+ * is kept, so a field of the wrong type cannot reach the engine. Only constants written in this
+ * package's source are sealed without being read (`adopt`).
  *
  * Each value is read ONCE, checked, and the checked copy is what is kept: an object that answers
  * two reads differently (a proxy, a getter) cannot show the check one thing and the engine another.
@@ -20,7 +20,7 @@ import { normalize, isIdentifier, rangeTable, TABLE_FROM } from './chars'
 import { PatternError } from './error'
 
 /** Whether this library made or validated `node`: frozen, well-formed, within the limits. */
-export const isAdmitted = (node: unknown): node is Node => sealedMeta(node) !== undefined
+const isAdmitted = (node: unknown): node is Node => sealedMeta(node) !== undefined
 
 /** Freeze a node and the arrays it owns (its children are done already), and record that. */
 function seal<T extends Node>(node: T): T {
@@ -47,15 +47,16 @@ function seal<T extends Node>(node: T): T {
   return node
 }
 
-/**
- * Take a node this library built (the builder, the regex translator): freeze it, record it. Its
- * fields are NOT re-read: only code in this package may call this.
- */
 /** Steps `admitAll` returned, as one sequence: each is sealed already, so only the sequence is. */
 export function sequenceOf(items: Node[]): Node {
   return seal<Node>({ kind: 'sequence', items })
 }
 
+/**
+ * Seal a CONSTANT written in this package's source (a noun, the word boundary), children first.
+ * Its fields are NOT read or checked, so nothing a caller supplies may ever come here: a test
+ * lists every call.
+ */
 export function adopt<T extends Node>(node: T): T {
   if (isAdmitted(node)) return node
   for (const child of children(node)) adopt(child)
@@ -145,7 +146,7 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     const v = o[k]
     if (v === null && nullable) return null
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0)
-      throw new PatternError(`${at}.${k}: expected a whole number ≥ 0`)
+      throw new PatternError(`${at}.${k}: expected a whole number ≥ 0${nullable ? ', or null for no limit' : ''}`)
     return v
   }
   const optionalInt = (k: string): number => {
@@ -165,6 +166,14 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     if (v.length > LIMITS.name) throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters`)
     return v
   }
+  // A flag is true, or it is off (false, null or absent). Anything else is refused: 0.1.0 took
+  // any truthy value as on, and dropping one quietly would change what the pattern matches.
+  const flag = (k: string): boolean => {
+    const v = o[k]
+    if (v === true) return true
+    if (v === false || v === null || v === undefined) return false
+    throw new PatternError(`${at}.${k}: expected true or false, got ${shown(v)}`)
+  }
   const child = (k: string) => node(o[k], `${at}.${k}`, depth + 1, seen)
   const list = (k: string, min: number) => {
     const given = o[k]
@@ -180,7 +189,7 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     case 'literal': {
       const text = str('text')!
       if (!text) throw new PatternError(`${at}.text: empty`)
-      return o.caseless === true ? { kind, text, caseless: true } : { kind, text }
+      return flag('caseless') ? { kind, text, caseless: true } : { kind, text }
     }
     case 'chars': {
       const givenRanges = o.ranges
@@ -194,6 +203,8 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
         const from: unknown = two ? pair[0] : undefined
         const to: unknown = two ? pair[1] : undefined
         if (!two || !code(from) || !code(to)) throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
+        // 0.1.0 kept a pair written backwards as it was, and it matched nothing: say so.
+        if (from > to) throw new PatternError(`${at}.ranges[${i}]: from (${from}) is after to (${to})`)
         ranges.push([from, to])
       }
       const l = str('label', true)
@@ -201,7 +212,7 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       return {
         kind,
         ranges: normalize(ranges),
-        ...(o.negated === true ? { negated: true } : {}),
+        ...(flag('negated') ? { negated: true } : {}),
         ...(l !== undefined ? { label: l } : {}),
         ...(plural !== undefined ? { plural } : {}),
       }
@@ -229,7 +240,9 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       return { kind, item }
     }
     case 'startAt':
-      return o.after === true ? { kind, item: child('item'), after: true } : { kind, item: child('item') }
+      const after = flag('after')
+      const item = child('item')
+      return after ? { kind, item, after: true } : { kind, item }
     case 'capture': {
       const name = str('name')!
       if (!isIdentifier(name)) throw new PatternError(`${at}.name: not an identifier (or __proto__)`)
@@ -267,7 +280,7 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
         item: child('item'),
         separator: child('separator'),
         min: optionalInt('min'),
-        ...(o.trailing === true ? { trailing: true } : {}),
+        ...(flag('trailing') ? { trailing: true } : {}),
       }
     case 'columns': {
       const givenNames = o.names

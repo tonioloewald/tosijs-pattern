@@ -16,8 +16,9 @@ import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError
 import { readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { children, counted, fixedWidth, metaOf, sizeOf } from './nodes'
-import { inRanges, inTable, rangeTable, TABLE_FROM } from './chars'
-import { MAX_REGEX_SOURCE } from './regex/parse'
+import { inRanges, inTable, intersect, meet, rangeTable, TABLE_FROM } from './chars'
+import { MAX_REGEX_SOURCE, MAX_TRANSLATION_WORK, budget } from './regex/parse'
+import { firstOverlaps } from './regex/translate'
 import { admitAll, sequenceOf } from './admit'
 
 /** `wrap` applied `n` times around `inner`. */
@@ -74,8 +75,8 @@ describe('reading a pattern is linear in what it is given', () => {
       for (let i = 0; i < LEVELS; i++) p = pattern.oneOf(p, p)
     })
     expect(building.heights).toBeLessThanOrEqual(2 * LEVELS + 2)
-    // four checks, each visiting each of the 19 nodes once
-    expect(work(() => p.parse('b', { maxSteps: 100 })).checkVisits).toBeLessThanOrEqual(4 * (LEVELS + 1) + 4)
+    // the first-use checks, each visiting each of the 19 nodes once (the skip check once more for a first piece)
+    expect(work(() => p.parse('b', { maxSteps: 100 })).checkVisits).toBeLessThanOrEqual(3 * (LEVELS + 1))
     const shared = nest({ kind: 'literal', text: 'a' }, LEVELS, twice)
     const reading = work(() => fromJSON(shared))
     expect(reading.nodesRead).toBe(LEVELS + 1)
@@ -396,7 +397,7 @@ describe('a pattern written out is bounded, and what is known about a node is ke
     // the builder's refusal of a look-behind that varies, too
     const varies = pattern.oneOf(q, pattern.digits())
     expect(() => pattern.ifPrecededBy(varies)).toThrow(/and oneOf varies/)
-    expect(() => pattern.ifPrecededBy(pattern.digits())).toThrow(/and one or more digits varies|and digits varies|varies/)
+    expect(() => pattern.ifPrecededBy(pattern.digits())).toThrow(/must always match the same number of characters, and one or more digits varies\. Give the count/)
   })
 
   // The records were in tables keyed by node. V8's weak tables slow sharply past a few million
@@ -537,6 +538,160 @@ describe('a long character class is searched as one table', () => {
     expect((letters.node as Extract<Node, { kind: 'chars' }>).ranges.length).toBeGreaterThanOrEqual(TABLE_FROM)
     expect(metaOf(letters.node).table).toBeInstanceOf(Uint32Array)
     expect([letters.matches('~'), letters.matches('b'), letters.matches('q'), letters.matches('3')]).toEqual([true, false, true, false])
+  })
+})
+
+describe('the limits are exact, and the door says what it will not take', () => {
+  const optional = (x: unknown) => ({ kind: 'repeat', min: 0, max: 1, item: x })
+  /** A sequence whose written-out size is exactly `1 + extra + 999,999`: pieces that reuse one literal, so it costs nothing to make. */
+  const sized = (extra: number): Node[] => {
+    const doubled: Pattern[] = [pattern.text('a')]
+    for (let i = 1; i <= 18; i++) doubled.push(pattern.oneOf(doubled[i - 1]!, doubled[i - 1]!)) // doubled[k] is 2^(k+1) - 1 nodes
+    const items = [18, 17, 16, 15, 13, 8, 5, 1, 1].map((k) => doubled[k]!.node)
+    expect(items.reduce((n, item) => n + sizeOf(item), 0)).toBe(999_999)
+    return [...items, ...Array.from({ length: extra }, () => doubled[0]!.node)]
+  }
+
+  test('a pattern of exactly 1,000,000 nodes is taken, and one more is not, by either route', () => {
+    expect(sizeOf(fromJSON({ kind: 'sequence', items: sized(0) }).node)).toBe(LIMITS.size)
+    expect(() => fromJSON({ kind: 'sequence', items: sized(1) })).toThrow(/\$: written out, this pattern is more than 1000000 nodes/)
+    expect(sizeOf(new Pattern(sized(0)).node)).toBe(LIMITS.size)
+    expect(() => new Pattern(sized(1))).toThrow(/written out is at most 1000000 nodes, and this one is 1000001 /)
+    // the size of a shared piece is worked out once, not once for each place it is used
+    const twice = (x: unknown) => ({ kind: 'oneOf', options: [x, x] })
+    const reading = work(() => fromJSON(nest({ kind: 'literal', text: 'a' }, LEVELS, twice)))
+    expect(reading.sizes).toBeLessThanOrEqual(LEVELS + 1)
+  })
+
+  test('several steps are one sequence, a level deeper than the deepest step', () => {
+    const deep = (levels: number) => fromJSON(nest({ kind: 'anyChar' }, levels, optional)).node
+    expect(new Pattern([deep(LIMITS.depth - 1), deep(LIMITS.depth - 1)]).steps.length).toBe(2)
+    expect(() => new Pattern([deep(LIMITS.depth), deep(LIMITS.depth)])).toThrow(/a pattern nests at most 200 deep, and this one is 201/)
+    expect(new Pattern(deep(LIMITS.depth)).steps.length).toBe(1) // one step is not wrapped
+  })
+
+  test('what the door refuses, with the path', () => {
+    const refused = (json: unknown) => (refusal(() => fromJSON(json)) as Error | undefined)?.message
+    expect(refused({ kind: 'chars', ranges: [] })).toBe('$.ranges: expected a non-empty list of [from, to] pairs')
+    expect(refused({ kind: 'chars', ranges: [[122, 97]] })).toBe('$.ranges[0]: from (122) is after to (97)')
+    expect(refused({ kind: 'columns', names: ['a'], widths: [0], separator: null })).toBe('$.widths: expected one whole number > 0 per name')
+    expect(refused({ kind: 'repeat', item: { kind: 'anyChar' }, min: 0 })).toBe('$.max: expected a whole number ≥ 0, or null for no limit')
+    expect(refused({ kind: 'repeat', item: { kind: 'anyChar' }, min: 0, max: Infinity })).toBe('$.max: expected a whole number ≥ 0, or null for no limit')
+    expect(refused({ kind: 'repeat', item: { kind: 'anyChar' }, min: null, max: 1 })).toBe('$.min: expected a whole number ≥ 0')
+    // 0.1.0 took any truthy flag as on. Dropping one quietly would change what the pattern matches.
+    for (const [json, at] of [
+      [{ kind: 'literal', text: 'a', caseless: 1 }, '$.caseless'],
+      [{ kind: 'chars', ranges: [[97, 97]], negated: 'yes' }, '$.negated'],
+      [{ kind: 'startAt', item: { kind: 'anyChar' }, after: {} }, '$.after'],
+      [{ kind: 'separatedBy', item: { kind: 'anyChar' }, separator: { kind: 'literal', text: ',' }, min: 0, trailing: 1 }, '$.trailing'],
+    ] as const)
+      expect(refused(json)).toStartWith(`${at}: expected true or false, got `)
+    for (const off of [false, null, undefined]) {
+      expect(fromJSON({ kind: 'literal', text: 'a', caseless: off }).toJSON()).toEqual({ kind: 'literal', text: 'a' })
+      expect(fromJSON({ kind: 'chars', ranges: [[97, 97]], negated: off }).matches('a')).toBe(true)
+    }
+    expect(fromJSON({ kind: 'literal', text: 'a', caseless: true }).matches('A')).toBe(true)
+    expect(fromJSON({ kind: 'chars', ranges: [[97, 97]], negated: true }).matches('a')).toBe(false)
+  })
+
+  test('a list’s length is read once, and the steps of a pattern are frozen however many there are', () => {
+    for (const make of [
+      (list: unknown) => ({ kind: 'sequence', items: list }),
+      (list: unknown) => ({ kind: 'oneOf', options: list }),
+    ]) {
+      let lengths = 0
+      const list = new Proxy([{ kind: 'anyChar' }, { kind: 'anyChar' }], { get: (t, k, r) => (k === 'length' ? (lengths++ === 0 ? 2 : 1_000) : Reflect.get(t, k, r)) })
+      expect(children(fromJSON(make(list)).node).length).toBe(2)
+      expect(lengths).toBe(1)
+    }
+    let lengths = 0
+    const steps = new Proxy([{ kind: 'anyChar' }, { kind: 'anyChar' }], { get: (t, k, r) => (k === 'length' ? (lengths++ === 0 ? 2 : 1_000) : Reflect.get(t, k, r)) })
+    expect(new Pattern(steps as unknown as Node[]).steps.length).toBe(2)
+    expect(lengths).toBe(1)
+    for (const p of [pattern, pattern.digit(), pattern.digit().letter(), fromJSON({ kind: 'anyChar' }), new Pattern({ kind: 'anyChar' })]) {
+      expect(Object.isFrozen(p.steps)).toBe(true)
+      expect(Object.isFrozen(p)).toBe(true)
+    }
+  })
+
+  test('a piece of 64 nodes is described in a message, and one of 65 is named', () => {
+    const chain = (steps: number) => {
+      let p = pattern.text(',')
+      for (let i = 1; i < steps; i++) p = p.digit()
+      return p
+    }
+    expect(sizeOf(chain(63).node)).toBe(64)
+    const described = pattern.columns(['a', 'b'], { separatedBy: chain(63) }).parse('x')
+    expect(described.ok ? [] : described.error.expected).toEqual(['","', `${chain(63).describe().slice(0, 300 - ' before b'.length - 1)}`].map((s, i) => (i === 0 ? s : expect.stringContaining('a digit'))))
+    const named = pattern.columns(['a', 'b'], { separatedBy: chain(64) }).parse('x')
+    expect(named.ok ? [] : named.error.expected).toEqual(['","', 'sequence before b'])
+  })
+
+  test('where a parse failed: a line break is U+000A, wherever it is', () => {
+    const three = pattern.anyChar().anyChar().anyChar().text('!')
+    const where = (input: string) => {
+      const r = three.parse(input)
+      return r.ok ? null : [r.error.at, r.error.line, r.error.column]
+    }
+    expect(where('abc?')).toEqual([3, 1, 4])
+    expect(where('a\rb?')).toEqual([3, 1, 4]) // a carriage return alone is not a line break
+    expect(where('\nab?')).toEqual([3, 2, 3]) // one at the very start is
+    expect(where('ab\n?')).toEqual([3, 2, 1])
+    expect(where('\n\n\n?')).toEqual([3, 4, 1])
+    expect(where('a\r\n?')).toEqual([3, 2, 1])
+    expect(where('abc')).toEqual([3, 1, 4])
+  })
+})
+
+describe('the regex translator’s sweep for options that collide', () => {
+  // For each set, the first LATER set that shares a character with it. The four directed rows
+  // above never had a later option spanning two earlier ones; five wrong sweeps passed them.
+  const subset = (mask: number, points: number): [number, number][] => {
+    const out: [number, number][] = []
+    for (let i = 0; i < points; i++)
+      if (mask & (1 << i)) {
+        const last = out[out.length - 1]
+        if (last && last[1] === i - 1) last[1] = i
+        else out.push([i, i])
+      }
+    return out
+  }
+  const pairwise = (sets: [number, number][][]) => sets.map((a, i) => { for (let j = i + 1; j < sets.length; j++) if (intersect(a, sets[j]!).length) return j; return undefined })
+
+  test('it answers as comparing every pair does, for every family of small sets', () => {
+    let families = 0
+    for (const [count, points] of [[3, 5], [4, 4], [5, 3]] as const) {
+      const all = 1 << points
+      const masks = new Array<number>(count).fill(0)
+      for (;;) {
+        const sets = masks.map((m) => subset(m, points))
+        families++
+        const got = firstOverlaps(sets)
+        const want = pairwise(sets)
+        for (let i = 0; i < count; i++) if (got[i] !== want[i]) throw new Error(`${JSON.stringify(sets)}: set ${i} meets ${String(got[i])}, not ${String(want[i])}`)
+        let d = 0
+        while (d < count && ++masks[d]! === all) masks[d++] = 0
+        if (d === count) break
+      }
+    }
+    expect(families).toBe(32 ** 3 + 16 ** 4 + 8 ** 5)
+  })
+
+  test('and names the same two options in the refusal', () => {
+    const said = (source: string) => /options (\d+) and (\d+) of this \| can both start with (\S+),/.exec((refusal(() => fromRegex(source)) as RegexRefusal).message)?.slice(1)
+    expect(said('(?:a|b|[ab])x')).toEqual(['1', '3', 'a'])
+    expect(said('(?:[ac]|b|[bc])x')).toEqual(['1', '3', 'c'])
+    expect(said('(?:[a-e]|x|[cd]|[de])x')).toEqual(['1', '3', 'cd'])
+    expect(said('(?:b|[a-c]|[a-c])x')).toEqual(['1', '2', 'b'])
+  })
+
+  test('`meet` is `intersect`, for sets of very different sizes too', () => {
+    for (let a = 0; a < 64; a++) for (let b = 0; b < 64; b++) expect(meet(subset(a, 6), subset(b, 6))).toEqual(intersect(subset(a, 6), subset(b, 6)))
+    const many = Array.from({ length: 5_000 }, (_, i): [number, number] => [i * 4, i * 4 + 1])
+    for (const few of [[[2, 9]], [[0, 0], [19_999, 30_000]], [[1, 2], [5, 6], [10_001, 10_002]], []] as [number, number][][]) {
+      expect(meet(few, many)).toEqual(intersect(few, many))
+      expect(meet(many, few)).toEqual(intersect(few, many))
+    }
   })
 })
 
@@ -749,25 +904,119 @@ describe('translating a regex is a front end: linear, and capped', () => {
     expect(code(`a{${'9'.repeat(40)}}`)).toBe('too-large')
     expect(fromRegex('a{3}').find('aaaa')?.text).toBe('aaa')
   })
-  // fromRegex has no refusal for the written-out size because it cannot get there. If the
-  // source limit is raised, or a construct comes to make more nodes, this row says so.
-  test('the longest regex allowed, of its densest construct, is under the size limit', () => {
-    const densest = fromRegex('\\b'.repeat(MAX_REGEX_SOURCE / 2))
-    expect(sizeOf(densest.node)).toBe(6 * MAX_REGEX_SOURCE + 1)
-    expect(sizeOf(densest.node)).toBeLessThan(LIMITS.size)
-    const perCharacter = (source: string, flags: string) => (sizeOf(fromRegex(source + source + 'x', flags).node) - sizeOf(fromRegex(source + 'x', flags).node)) / source.length
-    for (const flags of ['', 'm', 's', 'i', 'u', 'ms', 'iu'])
-      for (const atom of ['^', '$', '.', '\\b', '\\B', '\\d', '\\W', '\\s', 'a', '[a]', '[^a]', '\\n', 'a?', 'a*', 'a|b', '(?:a)', '(?=a)', '(?!a)', '(?<=a)', '(?<!a)']) {
-        let n: number
-        try {
-          n = perCharacter(atom, flags)
-        } catch (e) {
-          if (!(e instanceof RegexRefusal)) throw e
-          continue
-        }
-        if (n > 6) throw new Error(`/${atom}/${flags} makes ${n} nodes a character`)
+  /**
+   * The pattern a regex becomes finds what the regex finds; so does the pattern its `toCode()`
+   * builds (which may word a set differently, so it is compared by what it finds); and its JSON
+   * reads back the same.
+   */
+  const faithful = (source: string, flags: string, inputs: string[]) => {
+    const p = fromRegex(source, flags)
+    const native = new RegExp(source, flags)
+    const rebuilt = new Function('pattern', `return ${p.toCode()}`)(pattern) as Pattern
+    for (const input of inputs) {
+      const want = native.exec(input)
+      const found = (q: Pattern) => {
+        const got = q.find(input)
+        return got ? `${got.start}:${got.text}` : 'none'
       }
+      const wanted = want ? `${want.index}:${want[0]}` : 'none'
+      if (found(p) !== wanted) throw new Error(`/${source}/${flags} on ${JSON.stringify(input)}: regex ${wanted}, pattern ${found(p)}`)
+      if (found(rebuilt) !== wanted) throw new Error(`/${source}/${flags} on ${JSON.stringify(input)}: regex ${wanted}, the pattern its code builds ${found(rebuilt)}`)
+    }
+    expect(fromJSON(JSON.parse(JSON.stringify(p))).toJSON()).toEqual(p.toJSON())
+    return p
+  }
+
+  // 0.1.0 made a character class with no ranges for these: a node no pattern may hold. Its JSON
+  // could not be read back and its toCode() did not run; once the translator's output went
+  // through the validator, the regex itself was refused, with an error that had no code.
+  test('an empty class and a lazy match-anything translate to patterns that can be saved', () => {
+    const inputs = ['', 'a', 'b', 'ab', 'xx', '/* a */ b <?x?> */', 'aXb\nb', '<?x\n?>']
+    for (const [source, flags] of [['[]', ''], ['a[]', ''], ['a[]|b', ''], ['x(?![])', ''], ['[]{1,3}|a', ''], ['[^]*?x', ''], ['\\/\\*[^]*?\\*\\/', ''], ['<\\?[^]+?\\?>', ''], ['[^]*?b', 's'], ['[^\\s\\S]|a', ''], ['[^]', '']] as const)
+      faithful(source, flags, inputs)
+    expect(fromRegex('[^]*?x').toJSON()).toEqual(fromRegex('[\\s\\S]*?x').toJSON())
+    expect(fromRegex('a[]|b').describe()).toContain('a character from an empty set')
+    expect(fromRegex('([^]*?)b').parse('aab').captures).toEqual({ $1: 'aa' })
   })
+
+  // A lookbehind must END where it stands, so a lazy quantifier at its end is not "the fewest":
+  // `(?<=abc*?)` was read as `(?<=ab)`, and missed the position after "abc".
+  test('a lazy quantifier in a lookbehind is read as greedy, and a lookbehind of varying length is refused', () => {
+    expect(new RegExp('(?<=abc*?)x').exec('abcx')?.index).toBe(3) // what the regex does
+    for (const source of ['(?<=abc*?)x', '(?<=ab+?)x', '(?<!ab??)x', '(?<=a|bc*?)x']) expect(code(source)).toBe('lookbehind')
+    faithful('(?<=ab{2}?)x', '', ['abbx', 'abx', 'abbbx', 'x'])
+    faithful('(?<=a(?=b*?))b', '', ['ab', 'b', 'aab']) // a lookahead inside is still its own thing
+    faithful('(?=ab*?)a', '', ['ab', 'a', 'ba'])
+  })
+
+  // Each lazy quantifier writes what follows it twice (once as where its run stops), so a row of
+  // them doubles the pattern. This row used to say a regex could not reach the size limit.
+  test('a regex that becomes too large a pattern is refused with a code', () => {
+    const lazies = (n: number) => Array.from({ length: n }, (_, i) => `${String.fromCharCode(97 + i)}*?`).join('') + '!'
+    const twelve = faithful(lazies(12), '', ['!', 'abc!', 'ba!', 'x'])
+    expect(sizeOf(twelve.node)).toBeGreaterThan(10_000)
+    expect(sizeOf(fromRegex(lazies(16)).node)).toBeLessThan(LIMITS.size)
+    const tooMany = refusal(() => fromRegex(lazies(18))) as RegexRefusal
+    expect(tooMany).toBeInstanceOf(RegexRefusal)
+    expect([tooMany.code, tooMany.message]).toEqual(['too-large', expect.stringContaining('more than 1000000 nodes written out')])
+    expect(code('[a]*?' + '\\b'.repeat(45_000))).toBe('too-large')
+    // translating a shared piece measures it once
+    expect(work(() => fromRegex(lazies(16))).sizes).toBeLessThan(2_000)
+    // without a lazy quantifier, the densest thing a regex can say is \b: six nodes a character
+    expect(sizeOf(fromRegex('\\b'.repeat(MAX_REGEX_SOURCE / 2)).node)).toBe(6 * MAX_REGEX_SOURCE + 1)
+  })
+
+  test('whatever a regex is, fromRegex returns a pattern or throws a RegexRefusal with a code', () => {
+    const lazies = Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(97 + i)}*?`).join('')
+    const sources = ['[]', 'a[]|b', '[^]*?x', lazies + '!', '(?<=abc*?)', '(?<=[]|a)b', '[]*?a', '(?:[])+', '(?<![])a', '\\b[]\\b', '(' + lazies + ')!', '[\\u{10000}-\\u{10FFFF}]', '(?<=\\u{1F600})a', 'a{2,1}', '(?<n>a)\\k<n>', '\\1(a)', '(a)|b*?c', 'a**', '[z-a]', '(?<__proto__>a)']
+    let translated = 0
+    for (const source of sources)
+      for (const flags of ['', 'i', 's', 'm', 'u', 'iu']) {
+        try {
+          fromRegex(source, flags)
+          translated++
+        } catch (e) {
+          if (!(e instanceof RegexRefusal) || typeof e.code !== 'string') throw new Error(`/${source}/${flags}: ${(e as Error).name}: ${(e as Error).message}`)
+        }
+      }
+    expect(translated).toBeGreaterThan(20)
+  })
+
+  // The source limit bounds what is read; these are short regexes that asked for seconds of
+  // work, each a set operation repeated for every option. COUNTED, not timed: the work a regex
+  // may ask for is a small multiple of its length, or it is refused.
+  test('translation work is counted, and stays near the length of the regex', () => {
+    const spent = (source: string, flags = '') => {
+      const outcome = code(source, flags)
+      return [outcome, budget.work / source.length] as const
+    }
+    const char = (i: number) => String.fromCodePoint(0x4e00 + i)
+    const apart = Array.from({ length: 20_000 }, (_, i) => char(i * 2)) // options that do not merge into one range
+    const shuffled = apart.map((c, i) => apart[(i * 7919) % apart.length]!)
+    for (const source of [
+      `(?:${apart.join('|')})x`,
+      `(?:${shuffled.join('|')})x`,
+      `(?:${apart.join('|')}|)[${Array.from({ length: 10_500 }, (_, i) => char(i * 2 + 1)).join('')}]`,
+      `(?:${apart.slice(0, 8_000).map((c, i) => `[${c}${char(i * 2 + 40_001)}]`).join('|')})x`,
+      `${apart.slice(0, 500).map((c) => c + '?').join('')}x`,
+    ]) {
+      const [outcome, perCharacter] = spent(source)
+      expect(outcome).toBe('ok')
+      expect(perCharacter).toBeLessThan(source.length < 2_000 ? 400 : 12)
+    }
+    // A shape that IS quadratic, and is not fixed: every optional item adds a character to what
+    // may come next, so each of n items handles a set of up to n. The count is what stops it.
+    const optionals = `${apart.slice(0, 10_000).map((c) => c + '?').join('')}x`
+    expect(code(optionals)).toBe('too-large')
+    expect(budget.work).toBeLessThan(MAX_TRANSLATION_WORK + 3 * 10_000)
+    // the limit itself: twenty different sets of 196,608 characters under iu fit, and twenty-one do not
+    const wide = (n: number) => Array.from({ length: n }, (_, i) => `[\\u{${(0x20000 + i).toString(16)}}-\\u{${(0x4ffff + i).toString(16)}}]`).join('')
+    expect(20 * 196_608).toBeLessThan(MAX_TRANSLATION_WORK)
+    expect(21 * 196_608).toBeGreaterThan(MAX_TRANSLATION_WORK)
+    expect(code(wide(20), 'iu')).toBe('ok')
+    expect(code(wide(21), 'iu')).toBe('too-large')
+  })
+
   test('a group name a capture cannot have is refused with a code, however the group is translated', () => {
     const long = 'n'.repeat(LIMITS.name + 1)
     for (const name of ['__proto__', 'π', long]) {

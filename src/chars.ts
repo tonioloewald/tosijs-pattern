@@ -159,6 +159,26 @@ export function complement(ranges: Ranges): Ranges {
   return out
 }
 
+/**
+ * `intersect` for two NORMALIZED sets (sorted, apart), looking each range of the smaller up in
+ * the larger: a few ranges against ten thousand is a few searches, not a walk of both.
+ */
+export function meet(a: Ranges, b: Ranges): Ranges {
+  if (a.length > b.length) [a, b] = [b, a]
+  const out: Ranges = []
+  for (const [from, to] of a) {
+    let lo = 0
+    let hi = b.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (b[mid]![1] < from) lo = mid + 1
+      else hi = mid
+    }
+    for (; lo < b.length && b[lo]![0] <= to; lo++) out.push([Math.max(from, b[lo]![0]), Math.min(to, b[lo]![1])])
+  }
+  return out
+}
+
 /** Every code point in both sets. */
 export function intersect(a: Ranges, b: Ranges): Ranges {
   const x = normalize(a)

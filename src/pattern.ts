@@ -777,7 +777,6 @@ export class Pattern {
     try {
       checkCaptures(this.#root(), false, null)
       checkSkips(this.#root())
-      checkLookBehinds(this.#root())
     } catch (e) {
       if (e instanceof PatternError) this.#refusal = e
       throw e
@@ -998,25 +997,6 @@ function checkSkips(node: Node): void {
   }
   visit(node, true)
 }
-
-/** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
-function checkLookBehinds(node: Node): void {
-  const meta = metaOf(node)
-  if (meta.lookBehinds) return
-  counted.checkVisits++
-  if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
-    throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))
-  for (const child of children(node)) checkLookBehinds(child)
-  meta.lookBehinds = true
-}
-
-/**
- * `LIMITS` again, and the rule for names, for every node of a pattern on its first use. The
- * builder and `fromJSON` refuse earlier, where the mistake is made; this is the one check EVERY
- * pattern passes before the engine runs it, so one built from nodes directly (`new Pattern(node)`)
- * is held to the same rules. A name is an identifier and never `__proto__`: the engine keys
- * plain objects by it.
- */
 
 function lookBehind(previous: Piece, where: string): Node {
   const item = toNode(previous, where)

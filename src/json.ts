@@ -5,11 +5,9 @@
  * the limits, depth capped, anything else refused with the path to it. What comes back is a
  * `Pattern` built only from validated data.
  */
-import { LIMITS } from './nodes'
 import { admit } from './admit'
 import { Pattern } from './pattern'
 
-export const MAX_DEPTH = LIMITS.depth
 
 export function fromJSON(json: unknown): Pattern {
   return new Pattern(admit(json))

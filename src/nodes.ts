@@ -94,9 +94,8 @@ export type Kind = Node['kind']
  * What a pattern may hold, so that ONE step is a bounded amount of work whatever the pattern.
  * The engine tests a delimiter at every position it scans, and looks each character up among
  * `balanced`'s quote characters: without these limits a pattern could make a single counted
- * step cost as much as it liked, and the step budget would bound nothing. The builder and
- * `fromJSON` refuse past them where the pattern is made; every pattern is checked again when it
- * is first used, so one built from nodes directly is held to them too. Delimiters are counted
+ * step cost as much as it liked, and the step budget would bound nothing. Every pattern is made
+ * through one validator (`admit.ts`), which refuses past them. Delimiters are counted
  * in UTF-16 code units, as `String.length` counts. Real ones are short (`"""`, `<!--`,
  * `<![CDATA[`, a PEM armour line of about 40); a longer marker is matched as text
  * (`pattern.text(open)…until(close)`), which is charged by its length. A label has no limit: it
@@ -180,7 +179,6 @@ export interface Meta {
   captures?: Map<string, ReadonlySet<string>>
   skipsFirst?: true
   skipsLater?: true
-  lookBehinds?: true
   messages?: Map<string | number, string>
   stripped?: Node
   /** A long character class as one flat table (see `rangeTable`). */
@@ -236,7 +234,7 @@ export function sealedMeta(x: unknown): Meta | undefined {
  * timed): widths and heights worked out, nodes read by `admit`, nodes visited by the first-use checks, names
  * handled by the capture check, regex nodes translated.
  */
-export const counted = { widths: 0, heights: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
+export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
 
 export function fixedWidth(node: Node): number | null {
   // Once per node: an option list asked its first option twice, so each level of nested choice
@@ -352,6 +350,7 @@ export function heightOf(node: Node): number {
 export function sizeOf(node: Node): number {
   const m = metaOf(node)
   if (m.size !== undefined) return m.size
+  counted.sizes++
   let n = 1
   for (const child of children(node)) n = Math.min(n + sizeOf(child), Number.MAX_SAFE_INTEGER)
   m.size = n

@@ -25,11 +25,11 @@
  * nowhere else.
  */
 import type { Node, Ranges } from '../nodes'
-import { complement, intersect, union, sameRanges, rangeString } from '../chars'
+import { complement as complementOf, intersect as intersectOf, meet, normalize, union as unionOf, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, Pattern } from '../pattern'
 import { isIdentifier } from '../chars'
-import { counted, fixedWidth, heightOf, LIMITS, metaOf } from '../nodes'
-import { parseRegex, RegexRefusal, type RNode } from './parse'
+import { counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
+import { parseRegex, RegexRefusal, spend, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
 
@@ -44,8 +44,10 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   const depth = heightOf(node) - 1
   if (depth > LIMITS.depth)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern nested ${depth} deep, and a pattern nests at most ${LIMITS.depth}`, 'Flatten it, or write the pattern directly')
-  // The size limit needs no check of its own: the densest thing a regex can say is `\b`, twelve
-  // nodes for two characters, so the longest source allowed is 600,000 nodes (pinned by a test).
+  // A lazy quantifier writes what follows it twice (once as where its run stops), so a row of
+  // them doubles the pattern each time: eighteen in fifty characters are over the size limit.
+  if (sizeOf(node) > LIMITS.size)
+    throw new RegexRefusal('too-large', 0, `this regex becomes a pattern of more than ${LIMITS.size} nodes written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
   return new Pattern(node)
 }
 
@@ -66,6 +68,14 @@ interface Next {
   boundary?: { word: Ranges; negated: boolean; k: Next }
 }
 
+// Set operations, each counted by the ranges it handles: a regex that makes the translator do
+// too much of this is refused (`spend`), so no shape of regex can take long, found or not.
+const union = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), unionOf(a, b))
+const intersect = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), intersectOf(a, b))
+const complement = (a: Ranges): Ranges => (spend(a.length), complementOf(a))
+/** `intersect` when one side may be far larger than the other (every set here is normalized). */
+const overlap = (a: Ranges, b: Ranges): Ranges => (spend(Math.min(a.length, b.length) * 8), meet(a, b))
+
 const ALL: Ranges = [[0, 0x10ffff]]
 /** The end of the regex, in a search: anything may follow, and the match is already made. */
 const ACCEPT: Next = { chars: ALL, end: true, always: true }
@@ -74,6 +84,12 @@ const NOTHING: Next = { chars: [], end: false, always: false }
 
 /** Matches the empty string: `(?:)`, `x{0}`. Pattern has no empty sequence, so: none of anything. */
 const EMPTY: Node = { kind: 'repeat', item: { kind: 'anyChar' }, min: 0, max: 0 }
+/**
+ * Matches nothing, anywhere: `[]`. A character class has at least one range, so: not followed by
+ * the empty string, which everything is. (0.1.0 made a class with no ranges, which no pattern
+ * may hold: its JSON could not be read back and its `toCode()` did not run.)
+ */
+const NEVER: Node = { kind: 'describedAs', label: 'a character from an empty set', item: { kind: 'notFollowedBy', item: EMPTY } }
 const isEmpty = (n: Node) => n.kind === 'repeat' && n.max === 0
 
 const NAMED: [Ranges, Node][] = (['digit', 'hexDigit', 'letter', 'lowercaseLetter', 'uppercaseLetter', 'wordChar', 'whitespace'] as const).map(
@@ -100,6 +116,7 @@ function nullable(n: RNode): boolean {
 
 /** What `n` followed by `k` can start with. */
 function first(n: RNode, k: Next): Next {
+  spend(1)
   switch (n.t) {
     case 'empty':
       return k
@@ -110,8 +127,16 @@ function first(n: RNode, k: Next): Next {
       for (let i = n.items.length - 1; i >= 0; i--) next = first(n.items[i]!, next)
       return next
     }
-    case 'alt':
-      return n.options.map((o) => first(o, k)).reduce(join)
+    case 'alt': {
+      // One union of all the options' sets: joining them one at a time sorted the growing set
+      // again for each option (20,000 options that do not merge: 8 s).
+      const each = n.options.map((o) => first(o, k))
+      if (each.length === 1) return each[0]!
+      let ranges = 0
+      for (const f of each) ranges += f.chars.length
+      spend(ranges)
+      return { chars: normalize(each.flatMap((f) => f.chars)), end: each.some((f) => f.end), always: each.some((f) => f.always) }
+    }
     case 'repeat': {
       if (n.max === 0) return k
       const f = first(n.item, k)
@@ -195,6 +220,7 @@ class Translator {
 
   translateNode(n: RNode, k: Next, inList: boolean, inLook = false): Node {
     counted.translated++
+    spend(1, n.at)
     switch (n.t) {
       case 'empty':
         return EMPTY
@@ -206,7 +232,11 @@ class Translator {
         return { kind: 'end' }
       case 'look': {
         // A JavaScript lookahead is atomic: its first success is final, as in Pattern.
-        const item = this.translate(n.item, ACCEPT, inList, true)
+        // A lookbehind must END where it stands, so "as few as possible" is not "the minimum"
+        // there, and lazy or greedy accept the same text: it is read as greedy, and then one of
+        // varying width is refused below. (`(?<=abc*?)` was read as `(?<=ab)`: a wrong answer.)
+        const body = n.behind ? unlazy(n.item) : n.item
+        const item = this.translate(body, ACCEPT, inList, true)
         if (!n.behind)
           return n.negative ? { kind: 'notFollowedBy', item: stripCaptures(item) } : { kind: 'followedBy', item }
         // A lookbehind of ONE fixed width is exact: every way it could match starts that far back,
@@ -214,8 +244,8 @@ class Translator {
         // One of varying width would need a scan back, which Pattern does not do (it is the
         // ReDoS surface this library exists to avoid).
         // `(?<=^|,)`: each option its own fixed-width check (preceded by one of them, or by none).
-        if (fixedWidth(item) === null && n.item.t === 'alt') {
-          const each = n.item.options.map((o) => {
+        if (fixedWidth(item) === null && body.t === 'alt') {
+          const each = body.options.map((o) => {
             const it = stripCaptures(this.translate(o, ACCEPT, inList, true))
             if (fixedWidth(it) === null)
               throw new RegexRefusal('lookbehind', o.at, 'this lookbehind option can match text of different lengths, and Pattern looks back only a set distance', 'Make it one length (\\d{3}, not \\d+)')
@@ -254,6 +284,7 @@ class Translator {
 
   set(n: Extract<RNode, { t: 'set' }>): Node {
     const { ranges, negated } = n
+    if (ranges.length === 0 && !negated) return NEVER // `[^\w\W]` stays a class: "not any character"
     if (ranges.length === 1 && ranges[0]![0] === ranges[0]![1])
       return { kind: 'literal', text: String.fromCodePoint(ranges[0]![0]) }
     // An ASCII letter in either case (the i flag): a caseless literal, which reads as text. Not
@@ -302,8 +333,11 @@ class Translator {
       throw new RegexRefusal('lazy', rep.at, 'a lazy quantifier is read only on one character class (x*? or x+?)', 'Say where it stops: .until(x)')
     const r = this.sequence(rest, k, inList, inLook)
     const c = this.set(rep.item)
-    const stop = rep.item.negated || !sameRanges(rep.item.ranges, ALL)
-      ? { kind: 'oneOf', options: [stripCaptures(r), this.set({ ...rep.item, ranges: complement(rep.item.ranges), negated: !rep.item.negated })] } as Node
+    // The run also stops at a character that is not C, unless C is every character (`[^]`, or
+    // `.` with the s flag): then there is no such character, and no set to make of none.
+    const notC = complement(rep.item.ranges)
+    const stop = notC.length
+      ? { kind: 'oneOf', options: [stripCaptures(r), this.set({ ...rep.item, ranges: notC, negated: !rep.item.negated })] } as Node
       : stripCaptures(r)
     const run: Node = rep.min === 1
       ? { kind: 'sequence', items: [c, { kind: 'until', item: stop }] }
@@ -326,6 +360,7 @@ class Translator {
       // For each option, the first later one it shares a starting character with: found in one
       // sweep (comparing every pair was quadratic: 5,000 options took a second).
       const later = firstOverlaps(starts)
+      const lastIsNullable = nullable(n.options[n.options.length - 1]!)
       for (let i = 0; i < n.options.length; i++) {
         const oi = n.options[i]!
         if (nullable(oi) && i < n.options.length - 1)
@@ -336,8 +371,8 @@ class Translator {
           throw new RegexRefusal('alternation-backtracks', n.options[j]!.at, `options ${i + 1} and ${j + 1} of this | can both start with ${quote(both)}, so the regex retries the later one when the rest fails`, 'Make the options start differently, or put the longer one first and say where it ends')
         }
         const last = n.options[n.options.length - 1]!
-        if (i < n.options.length - 1 && nullable(last)) {
-          const both = intersect(starts[i]!, k.chars)
+        if (i < n.options.length - 1 && lastIsNullable) {
+          const both = overlap(starts[i]!, k.chars)
           if (both.length)
             throw new RegexRefusal('alternation-backtracks', last.at, `the last option of this | can match nothing, and what follows can start with ${quote(both)}, as option ${i + 1} can`)
         }
@@ -362,7 +397,7 @@ class Translator {
       throw new RegexRefusal('empty-repetition', n.at, 'the repeated item can match nothing, so how often it repeats is not determined', 'Repeat something that always consumes a character')
     const starts = consumes(n.item)
     if (!k.always && min !== max) {
-      const both = intersect(starts, k.chars)
+      const both = overlap(starts, k.chars)
       if (both.length)
         throw new RegexRefusal('repetition-backtracks', n.at, `this repetition can consume ${quote(both)}, which what follows it can also start with, so the regex only matches by giving some back`, 'Say where the repetition stops: repeat only what cannot start what follows, or use .until(…)')
     }
@@ -376,6 +411,30 @@ class Translator {
     const list = max !== 1
     const item = this.translate(n.item, inner, inList || list, inLook)
     return { kind: 'repeat', item, min, max }
+  }
+}
+
+/** The same regex with no quantifier lazy: for a lookbehind, where lazy and greedy accept the same text. */
+function unlazy(n: RNode): RNode {
+  switch (n.t) {
+    case 'repeat': {
+      const item = unlazy(n.item)
+      return n.lazy || item !== n.item ? { ...n, item, lazy: false } : n
+    }
+    case 'seq': {
+      const items = n.items.map(unlazy)
+      return items.some((x, i) => x !== n.items[i]) ? { ...n, items } : n
+    }
+    case 'alt': {
+      const options = n.options.map(unlazy)
+      return options.some((x, i) => x !== n.options[i]) ? { ...n, options } : n
+    }
+    case 'capture': {
+      const item = unlazy(n.item)
+      return item !== n.item ? { ...n, item } : n
+    }
+    default:
+      return n // a lookahead or lookbehind inside is read on its own terms, when it is reached
   }
 }
 
@@ -418,7 +477,7 @@ const canJoin = (a: Literal, b: Literal) =>
  * if any. One sweep from the last set to the first, keeping which set owns each range so far
  * (the earliest of those seen, since each new one takes over what it covers).
  */
-function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
+export function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
   const owners: Array<[number, number, number]> = [] // [from, to, set]: sorted and disjoint
   const out = new Array<number | undefined>(sets.length)
   for (let i = sets.length - 1; i >= 0; i--) {
