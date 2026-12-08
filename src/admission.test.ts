@@ -113,6 +113,23 @@ describe('reading a pattern is linear in what it is given', () => {
     expect(() => new Pattern([{ kind: 'anyChar' }, 'x' as unknown as Node])).toThrow(PatternError)
   })
 
+  // What the builder is handed goes into a pattern unread, so "is a pattern" cannot be imitated.
+  test('only a real pattern is taken as one by the builder', () => {
+    const bad = { kind: 'literal', text: { length: -10 } } as unknown as Node
+    const lookalike = Object.create(Pattern.prototype, { steps: { value: [bad] }, node: { value: bad } }) as Pattern
+    expect(() => pattern.oneOf(lookalike, 'a')).toThrow(/expected a pattern or a string/)
+    class Overriding extends Pattern {
+      override get node(): Node {
+        return bad
+      }
+    }
+    const made = pattern.oneOf(new Overriding({ kind: 'anyChar' }), 'a')
+    expect(made.toJSON()).toEqual({ kind: 'oneOf', options: [{ kind: 'anyChar' }, { kind: 'literal', text: 'a' }] })
+    // and the pattern's own operations run the node it was made with
+    expect(new Overriding({ kind: 'anyChar' }).find('a')?.text).toBe('a')
+    expect(new Overriding({ kind: 'anyChar' }).toJSON()).toEqual({ kind: 'anyChar' })
+  })
+
   test('a label read from JSON is bounded; any label is cut in a message', () => {
     const long = 'L'.repeat(LIMITS.label + 1)
     expect(() => fromJSON({ kind: 'chars', ranges: [[97, 97]], label: long })).toThrow(/\$\.label/)

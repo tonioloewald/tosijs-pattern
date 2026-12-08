@@ -85,7 +85,14 @@ export { PatternError, PatternBudgetError }
 /** Set only while this package builds a pattern from nodes of its own making (`trustedPattern`). */
 let trusting = false
 
-const isPattern = (x: unknown): x is Pattern => x instanceof Pattern
+/**
+ * Whether `x` is a pattern this module made, and its node. Both read the private field, set in
+ * the class's static block: `instanceof` and the public `node` getter can be imitated (an object
+ * with the prototype and a `node` of its own; a subclass that overrides the getter), and what
+ * `toNode` returns goes into a pattern unread.
+ */
+let isPattern: (x: unknown) => x is Pattern
+let nodeOf: (p: Pattern) => Node | null
 
 function toNode(piece: Piece, where: string): Node {
   if (typeof piece === 'string') {
@@ -93,8 +100,9 @@ function toNode(piece: Piece, where: string): Node {
     return { kind: 'literal', text: piece }
   }
   if (isPattern(piece)) {
-    if (!piece.steps.length) throw new PatternError(`${where}: the pattern is empty; give it a piece, e.g. pattern.digits()`)
-    return piece.node
+    const node = nodeOf(piece)
+    if (!node) throw new PatternError(`${where}: the pattern is empty; give it a piece, e.g. pattern.digits()`)
+    return node
   }
   throw new PatternError(
     `${where}: expected a pattern or a string, got ${piece === null ? 'null' : typeof piece}${
@@ -161,6 +169,11 @@ export class Pattern {
   #checked = false
   #refusal: PatternError | null = null
 
+  static {
+    isPattern = (x: unknown): x is Pattern => typeof x === 'object' && x !== null && #node in x
+    nodeOf = (p) => p.#node
+  }
+
   /**
    * A pattern from nodes. Nodes this library made are taken as they are; anything else is read
    * and validated by the same door `fromJSON` uses (`admit`), and the pattern is built from what
@@ -180,6 +193,10 @@ export class Pattern {
 
   /** The pattern as one node (a sequence when it has several steps). */
   get node(): Node {
+    return this.#root()
+  }
+  /** The node the engine runs: read from the private field, so a subclass cannot substitute one. */
+  #root(): Node {
     if (!this.#node)
       throw new PatternError(
         'this pattern is empty: add a piece first, e.g. pattern.digits() or pattern.text("x")'
@@ -532,7 +549,7 @@ export class Pattern {
   /** Names this WHOLE pattern for people: messages say `expected an identifier`, not its insides. */
   describedAs(label: string): Pattern {
     if (typeof label !== 'string' || !label) throw new PatternError('describedAs(): give it a label')
-    return trustedPattern({ kind: 'describedAs', label, item: this.node })
+    return trustedPattern({ kind: 'describedAs', label, item: this.#root() })
   }
 
   // ── Using ─────────────────────────────────────────────────────────────────────────────────
@@ -557,7 +574,7 @@ export class Pattern {
     }
   }
   #parse(input: string, ctx: Context): ParseResult {
-    const hit = match(this.node, ctx, 0)
+    const hit = match(this.#root(), ctx, 0)
     if (hit && hit.end === input.length)
       return {
         ok: true,
@@ -618,7 +635,7 @@ export class Pattern {
   }
   #find(input: string, ctx: Context, from: number): Match | null {
     for (let at = from; at <= input.length; at = nextStart(input, at)) {
-      const hit = match(this.node, ctx, at)
+      const hit = match(this.#root(), ctx, at)
       if (hit)
         return {
           text: input.slice(hit.start ?? at, hit.end),
@@ -646,7 +663,7 @@ export class Pattern {
   #findAll(input: string, ctx: Context): Match[] {
     const out: Match[] = []
     for (let at = 0; at <= input.length; ) {
-      const hit = match(this.node, ctx, at)
+      const hit = match(this.#root(), ctx, at)
       if (!hit) {
         at = nextStart(input, at)
         continue
@@ -719,17 +736,17 @@ export class Pattern {
 
   /** The pattern read aloud: `one or more digits, then ".", then …`. */
   describe(): string {
-    return describe(this.node)
+    return describe(this.#root())
   }
 
   /** The pattern as the chain that builds it: `pattern.digits(3).text('-')`. Pasting it gives this pattern. */
   toCode(): string {
-    return this.steps.length ? toCode(this.node, NOUNS, { restOfLine: REST_OF_LINE, wordBoundary: WORD_BOUNDARY }) : 'pattern'
+    return this.steps.length ? toCode(this.#root(), NOUNS, { restOfLine: REST_OF_LINE, wordBoundary: WORD_BOUNDARY }) : 'pattern'
   }
 
   /** The pattern as plain JSON. `fromJSON` reads it back (and validates it). */
   toJSON(): Node {
-    return this.node
+    return this.#root()
   }
 
   toString(): string {
@@ -742,10 +759,10 @@ export class Pattern {
     // A refused pattern is refused the same way each time, without checking it again.
     if (this.#refusal) throw this.#refusal
     try {
-      checkCaptures(this.node, false, null)
-      checkSkips(this.node)
-      checkLookBehinds(this.node)
-      checkLimits(this.node)
+      checkCaptures(this.#root(), false, null)
+      checkSkips(this.#root())
+      checkLookBehinds(this.#root())
+      checkLimits(this.#root())
     } catch (e) {
       if (e instanceof PatternError) this.#refusal = e
       throw e
