@@ -101,7 +101,7 @@ To check the live examples in a real browser without the dev server: serve `docs
 **Reviews go in `reviews/` at the repo root, never `docs/reviews/`:** `docs/` is the generated
 site, wiped on each build and served publicly.
 
-## State (2026-11-03)
+## State (2026-12-08)
 
 Built and verified:
 
@@ -127,11 +127,14 @@ Built and verified:
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a
   fluent engineer would write.
 - The doc site builds clean; all 12 live examples run (`scripts/run-examples.ts`).
-- **0.1.0 is the first release** (2026-11-03), published by hand with 2FA, because npm's Trusted
-  Publisher can only be configured for a package that exists. After it: add the Trusted
-  Publisher for `.github/workflows/publish.yml`, and release from the workflow from then on.
-  Review: `reviews/0.1.0-pre-release.md`; follow-ups #3782; the template's first-publish bug is
-  tosijs-coding-practices #3783.
+- **0.1.0 is released** (npm, 2026-12-08, published by hand from `53a6886`, tagged `v0.1.0`;
+  site deployed from the tag). From now on, release ONLY through `.github/workflows/publish.yml`
+  (staged OIDC; the owner approves with 2FA on npmjs.com), once the npm Trusted Publisher names
+  that file. Review: `reviews/0.1.0-pre-release.md`; follow-ups #3782; the template's
+  first-publish bug is tosijs-coding-practices #3783. The hand-built tarball carries a zero-byte
+  `dist/.metadata_never_index` (macOS Spotlight marker, harmless); workflow builds on Linux do not.
+- **The Pages environment allows only `main`**, so a tag push builds the site but its deploy is
+  rejected. Deploy a release with `gh workflow run pages.yml --ref main -f ref=vX.Y.Z`.
 
 Not done: everything under "Work, in order".
 
