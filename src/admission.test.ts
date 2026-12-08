@@ -18,6 +18,7 @@ import { join } from 'path'
 import { children, counted, fixedWidth, metaOf, sizeOf } from './nodes'
 import { inRanges, inTable, rangeTable, TABLE_FROM } from './chars'
 import { MAX_REGEX_SOURCE } from './regex/parse'
+import { admitAll, sequenceOf } from './admit'
 
 /** `wrap` applied `n` times around `inner`. */
 const nest = (inner: unknown, n: number, wrap: (x: unknown) => unknown): unknown => {
@@ -264,7 +265,7 @@ describe('reading a pattern is linear in what it is given', () => {
     const sites = files.flatMap((f) =>
       readFileSync(f, 'utf8')
         .split('\n')
-        .filter((line) => /\b(adopt|seal)(<Node>)?\(/.test(line) && !/^\s*(\/\/|\*|export function adopt|function seal)/.test(line))
+        .filter((line) => /\b(adopt|seal|sequenceOf)(<Node>)?\(/.test(line) && !/^\s*(\/\/|\*|export function (adopt|sequenceOf)|function seal)/.test(line))
         .map((line) => `${f.slice(src.length + 1)}: ${line.trim().slice(0, 60)}`)
     )
     expect(sites.sort()).toEqual([
@@ -274,7 +275,8 @@ describe('reading a pattern is linear in what it is given', () => {
       'admit.ts: for (const child of children(node)) adopt(child)',
       'admit.ts: return seal(node)',
       // the steps `admit` returned, as one sequence
-      "pattern.ts: list.length === 0 ? null : list.length === 1 ? list[0]! : ad",
+      "admit.ts: return seal<Node>({ kind: 'sequence', items })",
+      'pattern.ts: list.length === 0 ? null : list.length === 1 ? list[0]! : se',
       // constants: every value is a literal in the source
       "pattern.ts: adopt({ kind: 'chars', ranges: normalize(ranges), label, plu",
       "pattern.ts: anyChar: adopt<Node>({ kind: 'anyChar' }),",
@@ -282,6 +284,22 @@ describe('reading a pattern is linear in what it is given', () => {
       'pattern.ts: export const WORD_BOUNDARY: Node = adopt<Node>({',
       'pattern.ts: lineBreak: adopt<Node>({',
     ].sort())
+  })
+
+  // A step this library sealed is taken without being re-read. Nothing a caller can hold is
+  // sealed and over a limit (the door refuses before it returns one), so this cannot be reached
+  // from outside; it is the door's own backstop, tried here from inside.
+  test('a sealed step is still held to the limits when it is taken as a step', () => {
+    const optional = (x: unknown) => ({ kind: 'repeat', min: 0, max: 1, item: x })
+    const tall = fromJSON(nest({ kind: 'anyChar' }, LIMITS.depth, optional)).node
+    expect(admitAll([tall])).toEqual([tall])
+    const tooTall = sequenceOf([tall, tall])
+    expect(() => admitAll([tooTall])).toThrow(/nested deeper than 200/)
+    let half = pattern.text('a')
+    for (let i = 0; i < 18; i++) half = pattern.oneOf(half, half)
+    const tooBig = sequenceOf([half.node, half.node])
+    expect(() => admitAll([tooBig])).toThrow(/more than 1000000 nodes/)
+    expect(admitAll([half.node, half.node])).toEqual([half.node, half.node])
   })
 
   test('a caller’s code that runs during a builder call cannot have a node taken unread', () => {

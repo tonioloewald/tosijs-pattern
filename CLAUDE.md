@@ -69,7 +69,7 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
 ## Commands
 
 ```sh
-bun test                                   # the suite (310 tests)
+bun test                                   # the suite (325 tests)
 bun scripts/step-cost.mjs --node           # what a step and reading a pattern cost on hostile shapes
                                            #   (a lane, not a test; --node needs `bun run build:lib`)
 bunx tsc --noEmit                          # typecheck
@@ -96,7 +96,7 @@ To check the live examples in a real browser without the dev server: serve `docs
 | `src/pattern.ts` | The vocabulary (nouns and verbs) and the `Pattern` object's operations |
 | `src/describe.ts` | `describe()`: a pattern read aloud |
 | `src/code.ts` | `toCode()`: a pattern written as the chain that builds it |
-| `src/admit.ts` | The one door: `admit` validates any node (untrusted JSON, `new Pattern(node)`) and builds the pattern's nodes; `adopt` takes the library's own |
+| `src/admit.ts` | The one door: `admit` validates every node (untrusted JSON, `new Pattern(node)`, the builder's, the regex translator's) and builds the pattern's nodes. `adopt` is for constants written in the source only; a test lists every site that seals a node |
 | `src/json.ts` | `fromJSON`: `admit`, then a pattern |
 | `src/regex/` | `fromRegex`: `parse.ts` reads regex syntax (loops, no RegExp), `translate.ts` proves equivalence or refuses |
 | `src/pattern.test.ts` | Tests, including the regex differential corpus |
@@ -129,7 +129,7 @@ Built and verified:
 - **Look-behind (2026-12-05, #3766)**: `ifPrecededBy`/`ifNotPrecededBy`/`wordBoundary()`. Fixed
   length only, refused otherwise at every entry point, so a check costs a constant of the
   pattern and searches stay linear (DECISIONS.md; work-counting tests, mutation-checked).
-- 310 tests. A guard test fails if a node kind is missing from the engine, `describe`,
+- 325 tests. A guard test fails if a node kind is missing from the engine, `describe`,
   `fromJSON` or `toCode`; every `toCode()` output is run and must rebuild the same pattern (and,
   for `fromRegex` output, agree with the regex). The semantics tests were mutation-checked: making repetition give back, or `oneOf`
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a

@@ -25,15 +25,23 @@ export const isAdmitted = (node: unknown): node is Node => sealedMeta(node) !== 
 /** Freeze a node and the arrays it owns (its children are done already), and record that. */
 function seal<T extends Node>(node: T): T {
   const m = metaOf(node) // its record, attached while the node can still take one
-  for (const v of Object.values(node))
-    if (Array.isArray(v) && !Object.isFrozen(v)) {
-      for (const x of v) if (Array.isArray(x)) Object.freeze(x) // a range pair
-      Object.freeze(v)
-    }
+  if (node.kind === 'chars') for (const pair of node.ranges) Object.freeze(pair)
+  for (const v of Object.values(node)) if (Array.isArray(v)) Object.freeze(v)
   Object.freeze(node)
   m.sealed = true
-  heightOf(node) // measured now, while its children are a step away
-  sizeOf(node)
+  // Measured now, in one pass: its children were sealed, and so measured, before it.
+  if (m.height === undefined || m.size === undefined) {
+    counted.heights++
+    let height = 1
+    let size = 1
+    for (const child of children(node)) {
+      const c = metaOf(child)
+      height = Math.max(height, 1 + (c.height ?? heightOf(child)))
+      size = Math.min(size + (c.size ?? sizeOf(child)), Number.MAX_SAFE_INTEGER)
+    }
+    m.height = height
+    m.size = size
+  }
   // A long character class gets its table now, so that no run has to build it.
   if (node.kind === 'chars' && node.ranges.length >= TABLE_FROM) m.table = rangeTable(node.ranges)
   return node
@@ -43,6 +51,11 @@ function seal<T extends Node>(node: T): T {
  * Take a node this library built (the builder, the regex translator): freeze it, record it. Its
  * fields are NOT re-read: only code in this package may call this.
  */
+/** Steps `admitAll` returned, as one sequence: each is sealed already, so only the sequence is. */
+export function sequenceOf(items: Node[]): Node {
+  return seal<Node>({ kind: 'sequence', items })
+}
+
 export function adopt<T extends Node>(node: T): T {
   if (isAdmitted(node)) return node
   for (const child of children(node)) adopt(child)
@@ -75,8 +88,16 @@ export function admitAll(steps: readonly unknown[]): Node[] {
   const count = steps.length
   const out: Node[] = []
   for (let i = 0; i < count; i++) {
+    const step = steps[i]
+    // One of ours that fits is taken as it is, without a path being written for it: the builder
+    // hands back every step so far each time it adds one.
+    const known = sealedMeta(step) // sealed, so measured: `seal` does both
+    if (known && known.height! - 1 <= LIMITS.depth && known.size! <= LIMITS.size) {
+      out.push(step as Node)
+      continue
+    }
     const at = count === 1 ? '$' : `$[${i}]`
-    out.push(written(node(steps[i], at, 0, seen), at))
+    out.push(written(node(step, at, 0, seen), at))
   }
   return out
 }

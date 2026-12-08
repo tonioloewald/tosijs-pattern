@@ -17,7 +17,7 @@
  */
 import type { Node, Ranges } from './nodes'
 import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from './nodes'
-import { admitAll, adopt } from './admit'
+import { admitAll, adopt, sequenceOf } from './admit'
 import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
@@ -181,7 +181,7 @@ export class Pattern {
     const list = admitAll(Array.isArray(steps) ? steps : [steps])
     this.steps = Object.freeze(list)
     this.#node =
-      list.length === 0 ? null : list.length === 1 ? list[0]! : adopt({ kind: 'sequence', items: list })
+      list.length === 0 ? null : list.length === 1 ? list[0]! : sequenceOf(list)
     // The engine and every check recurse once a level, so depth is bounded for every pattern.
     if (this.#node && heightOf(this.#node) > LIMITS.depth + 1)
       throw new PatternError(`a pattern nests at most ${LIMITS.depth} deep, and this one is ${heightOf(this.#node) - 1}`)

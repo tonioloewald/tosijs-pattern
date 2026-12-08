@@ -173,8 +173,8 @@ where).
   linear; making every search linear is planned work (#3750).
 - **Patterns are data.** `toJSON()` gives plain JSON and `fromJSON()` reads it back,
   validating every node, so a pattern can be stored, sent, and accepted from someone you do not
-  trust: there is no code in it. Reading one is linear in its size, what it may hold is bounded
-  (`LIMITS`), and it then runs under your step budget like any other. What that budget does and
+  trust: there is no code in it. Reading one is linear in its size, what it may hold and how
+  large it may be are bounded (`LIMITS`), and it then runs under your step budget like any other. What that budget does and
   does not cover is in
   [DECISIONS.md](https://github.com/tonioloewald/tosijs-pattern/blob/main/DECISIONS.md#what-the-budget-covers-2026-12-08).
 - **No RegExp inside.** Character sets are code-point ranges; matching is loops.
