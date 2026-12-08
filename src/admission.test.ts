@@ -966,6 +966,14 @@ describe('translating a regex is a front end: linear, and capped', () => {
     expect(sizeOf(fromRegex('\\b'.repeat(MAX_REGEX_SOURCE / 2)).node)).toBe(6 * MAX_REGEX_SOURCE + 1)
   })
 
+  // What follows an alternation ALWAYS succeeds if any one option does (an empty option, here):
+  // then nothing before it can be sent back for less, and no refusal is due.
+  test('an alternation with an option that always matches lets what comes before it run to its end', () => {
+    faithful(',{1,3}(?:\\s|,||c)', '', [',,', ',,,,', ', c', ',c', ',', 'x'])
+    faithful('\\d+(?:a|)', '', ['12a', '12', '1b', 'a'])
+    expect(code('\\d+(?:a|\\d)')).toBe('repetition-backtracks') // and without one, the refusal stands
+  })
+
   test('whatever a regex is, fromRegex returns a pattern or throws a RegexRefusal with a code', () => {
     const lazies = Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(97 + i)}*?`).join('')
     const sources = ['[]', 'a[]|b', '[^]*?x', lazies + '!', '(?<=abc*?)', '(?<=[]|a)b', '[]*?a', '(?:[])+', '(?<![])a', '\\b[]\\b', '(' + lazies + ')!', '[\\u{10000}-\\u{10FFFF}]', '(?<=\\u{1F600})a', 'a{2,1}', '(?<n>a)\\k<n>', '\\1(a)', '(a)|b*?c', 'a**', '[z-a]', '(?<__proto__>a)']
@@ -992,6 +1000,8 @@ describe('translating a regex is a front end: linear, and capped', () => {
     // a lazy capture in a lookahead is refused like any capture there (it was returned, and then failed on first use)
     expect(code('(?=c{1,3}((?:b)*?))')).toBe('capture-in-lookahead')
     expect(code('(?=(a*?))b')).toBe('capture-in-lookahead')
+    // and so is one in a repetition, by every way out of the lazy path
+    for (const source of ['(?:c{2}((?:1)+?))+', '(?:(a+?)b)+', '(?:x(a+?))+', '(?:(a+?))+']) expect(code(source)).toBe('capture-in-repetition')
     // an option that can never match is left out
     expect(fromRegex('(?:a|[])b').toJSON()).toEqual(fromRegex('ab').toJSON())
     expect(fromRegex('(?<=(?:a|[]|c))x').find('cx')?.start).toBe(1)

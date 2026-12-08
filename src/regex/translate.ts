@@ -267,11 +267,8 @@ class Translator {
         return { kind: 'oneOf', options: n.negated ? [side(true, true), side(false, false)] : [side(true, false), side(false, true)] }
       }
       case 'capture': {
-        if (inLook)
-          throw new RegexRefusal('capture-in-lookahead', n.at, `group ${n.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
-        if (inList)
-          throw new RegexRefusal('capture-in-repetition', n.at, `group ${n.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
-        return capture(n, this.translate(n.item, k, inList, inLook))
+        refuseCapture(n, inList, inLook) // before its content is translated, so this is the reason given
+        return capture(n, this.translate(n.item, k, inList, inLook), inList, inLook)
       }
       case 'alt':
         return this.alternation(n, k, inList, inLook)
@@ -331,10 +328,9 @@ class Translator {
       throw new RegexRefusal('lazy', rep.at, 'this lazy quantifier is followed by more than the end of the regex, so its stopping point can depend on a later retry', 'Say where it stops: .until(x) then x, at the end')
     if (rep.item.t !== 'set' || (rep.max !== null) || rep.min > 1)
       throw new RegexRefusal('lazy', rep.at, 'a lazy quantifier is read only on one character class (x*? or x+?)', 'Say where it stops: .until(x)')
-    // The same refusal a capture gets anywhere else in a lookahead: this path makes its capture
-    // itself, and used to make one that the pattern then refused when it was first used.
-    if (item.t === 'capture' && inLook)
-      throw new RegexRefusal('capture-in-lookahead', item.at, `group ${item.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
+    // The refusals a capture gets anywhere else. This path makes its capture itself, and two of
+    // its three ways out used to skip them: the pattern was returned, and failed when first used.
+    if (item.t === 'capture') refuseCapture(item, inList, inLook)
     const r = this.sequence(rest, k, inList, inLook)
     const c = this.set(rep.item)
     // The run also stops at a character that is not C, unless C is every character (`[^]`, or
@@ -346,14 +342,12 @@ class Translator {
     const run: Node = rep.min === 1
       ? { kind: 'sequence', items: [c, { kind: 'until', item: stop }] }
       : { kind: 'until', item: stop }
-    const lazyPart = item.t === 'capture' ? capture(item, run) : run
+    const lazyPart = item.t === 'capture' ? capture(item, run, inList, inLook) : run
     if (rest.length === 0) {
       // Nothing after: the shortest run is the minimum.
       const min: Node = rep.min === 1 ? c : EMPTY
-      return item.t === 'capture' ? capture(item, min) : min
+      return item.t === 'capture' ? capture(item, min, inList, inLook) : min
     }
-    if (item.t === 'capture' && inList)
-      throw new RegexRefusal('capture-in-repetition', item.at, `group ${item.name} is repeated, and a regex keeps only its LAST repetition`)
     return flatten([lazyPart, r])
   }
 
@@ -519,7 +513,16 @@ export function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
  * A capture for a regex group: the one place the translator makes one, so a name a capture
  * cannot have is refused here, with a code, whichever way the group is translated.
  */
-function capture(group: { name: string; at: number }, item: Node): Node {
+/** A group may not capture inside a lookaround (it consumes nothing) or a repetition (a regex keeps only the last). */
+function refuseCapture(group: { name: string; at: number }, inList: boolean, inLook: boolean): void {
+  if (inLook)
+    throw new RegexRefusal('capture-in-lookahead', group.at, `group ${group.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
+  if (inList)
+    throw new RegexRefusal('capture-in-repetition', group.at, `group ${group.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
+}
+
+function capture(group: { name: string; at: number }, item: Node, inList: boolean, inLook: boolean): Node {
+  refuseCapture(group, inList, inLook) // here too, so no way of making a capture can skip it
   if (group.name.length > LIMITS.name)
     throw new RegexRefusal('capture-name', group.at, `the group's name is ${group.name.length} characters, and a capture's name is at most ${LIMITS.name}`, 'Give the group a shorter name')
   if (!isIdentifier(group.name))
