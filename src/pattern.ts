@@ -16,7 +16,7 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
-import { children, counted, fixedWidth, heightOf, LIMITS } from './nodes'
+import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from './nodes'
 import { admitAll, adopt } from './admit'
 import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
@@ -25,6 +25,7 @@ import {
   match,
   expectation,
   PatternBudgetError,
+  brief,
   charge,
   type Captures,
   type Context,
@@ -184,6 +185,11 @@ export class Pattern {
     // The engine and every check recurse once a level, so depth is bounded for every pattern.
     if (this.#node && heightOf(this.#node) > LIMITS.depth + 1)
       throw new PatternError(`a pattern nests at most ${LIMITS.depth} deep, and this one is ${heightOf(this.#node) - 1}`)
+    // Written out (described, saved as JSON), a piece used in two places is written twice.
+    if (this.#node && sizeOf(this.#node) > LIMITS.size)
+      throw new PatternError(
+        `a pattern written out is at most ${LIMITS.size} nodes, and this one is ${sizeOf(this.#node) >= Number.MAX_SAFE_INTEGER ? 'far more' : sizeOf(this.#node)} (a piece used in two places counts twice)`
+      )
     made.set(this, this.#node)
     Object.freeze(this)
   }
@@ -416,9 +422,10 @@ export class Pattern {
   /** A span opened and closed by `quote`: `.quoted('"', { escape: '\\' })`. Its value is the inside. */
   quoted(quote: string, options: { escape?: string | 'double' } = {}): Pattern {
     if (!quote) throw new PatternError('quoted(): give it the quote character')
+    const escape = options.escape // read once: what is checked is what is kept
     delimiter('quoted()', 'the quote', quote)
-    if (options.escape !== 'double') delimiter('quoted()', 'the escape', options.escape)
-    return this.#add({ kind: 'quoted', quote, escape: options.escape ?? null })
+    if (escape !== 'double') delimiter('quoted()', 'the escape', escape)
+    return this.#add({ kind: 'quoted', quote, escape: escape ?? null })
   }
   /**
    * A NESTED span that closes at its own `close`: `.balanced('(', ')')` matches all of
@@ -428,16 +435,18 @@ export class Pattern {
   balanced(open: string, close: string, options: { quotes?: string; escape?: string } = {}): Pattern {
     if (!open || !close) throw new PatternError('balanced(): give it both delimiters')
     if (open === close) throw new PatternError('balanced(): open and close are the same; use quoted() for that')
+    const escape = options.escape // each read once: what is checked is what is kept
+    const quotes = options.quotes
     delimiter('balanced()', 'the opening delimiter', open)
     delimiter('balanced()', 'the closing delimiter', close)
-    delimiter('balanced()', 'the escape', options.escape)
-    quoteCount('balanced()', options.quotes)
+    delimiter('balanced()', 'the escape', escape)
+    quoteCount('balanced()', quotes)
     return this.#add({
       kind: 'balanced',
       open,
       close,
-      quotes: options.quotes ?? '',
-      escape: options.escape ?? (options.quotes ? '\\' : null),
+      quotes: quotes ?? '',
+      escape: escape ?? (quotes ? '\\' : null),
     })
   }
   /** Zero or more items with a separator between them: `.listOf(field, { separatedBy: ',' })`. Its value is a list. */
@@ -479,14 +488,15 @@ export class Pattern {
   columns(names: string[], options: { separatedBy: Piece }): Pattern
   columns(spec: { name: string; width: number }[] | string[], options?: { separatedBy: Piece }): Pattern {
     const where = 'columns()'
-    const checkNames = (names: string[]) => {
+    const checkNames = (given: string[]) => {
+      const names = [...given] // copied first: what is checked is what is kept
       if (!names.length) throw new PatternError(`${where}: name at least one column`)
       for (const n of names)
         if (typeof n !== 'string' || !isIdentifier(n))
           throw new PatternError(`${where}: a column name is an identifier (not __proto__), got ${JSON.stringify(n)}`)
       for (const n of names) nameLength(where, n)
       if (new Set(names).size !== names.length) throw new PatternError(`${where}: a column name appears twice`)
-      return [...names]
+      return names
     }
     const usage = "give [{ name: 'a', width: 10 }, …] (fixed width) or (['a', …], { separatedBy: ',' }) (delimited)"
     if (!Array.isArray(spec) || !spec.length) throw new PatternError(`${where}: ${usage}`)
@@ -707,6 +717,10 @@ export class Pattern {
   }
 
   #replacing(input: string, replacement: string | ((m: Match) => string), options: Options, first: boolean): string {
+    // Its length is charged, so it must be what it says it is: anything with a `length` of its
+    // own choosing ran the count backwards.
+    if (typeof replacement !== 'string' && typeof replacement !== 'function')
+      throw new PatternError(`${first ? 'replaceFirst' : 'replaceAll'}(): the replacement is a template (a string) or a function of the match`)
     this.#check()
     checkMeter(options)
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
@@ -771,14 +785,6 @@ export class Pattern {
 /** The next place a search may start: one whole code point on, never inside a surrogate pair. */
 const nextStart = (input: string, at: number) => at + ((input.codePointAt(at) ?? 0) > 0xffff ? 2 : 1)
 
-/** Freeze a node and everything in it, so a pattern is a value nobody can change underneath you. */
-function freezeNode<T>(x: T): T {
-  if (x && typeof x === 'object' && !Object.isFrozen(x)) {
-    Object.freeze(x)
-    for (const v of Object.values(x as object)) freezeNode(v)
-  }
-  return x
-}
 
 /** A replacement template, read once: text, and the names of captures to insert. */
 type TemplatePart = string | { name: string } | { unclosed: true }
@@ -871,15 +877,13 @@ function replace(input: string, matches: Match[], replacement: string | ((m: Mat
 function checkCaptures(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
   // Once per node in each context, so a sub-pattern used in many places is checked once.
   const key = `${inList ? 1 : 0}${check ?? ''}`
-  let known = captureChecks.get(node)
-  const before = known?.get(key)
+  const meta = metaOf(node)
+  const before = meta.captures?.get(key)
   if (before) return before
   const names = capturesIn(node, inList, check)
-  if (!known) captureChecks.set(node, (known = new Map()))
-  known.set(key, names)
+  ;(meta.captures ??= new Map()).set(key, names)
   return names
 }
-const captureChecks = new WeakMap<Node, Map<string, ReadonlySet<string>>>()
 const NO_NAMES: ReadonlySet<string> = new Set<string>()
 
 function capturesIn(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
@@ -974,8 +978,8 @@ function capturesIn(node: Node, inList: boolean, check: string | null): Readonly
  */
 function checkSkips(node: Node): void {
   const visit = (n: Node, first: boolean) => {
-    const seen = first ? skipsSeenFirst : skipsSeenLater
-    if (seen.has(n)) return
+    const meta = metaOf(n)
+    if (first ? meta.skipsFirst : meta.skipsLater) return
     counted.checkVisits++
     if (n.kind === 'startAt' && !first)
       throw new PatternError(
@@ -985,23 +989,22 @@ function checkSkips(node: Node): void {
     // A label or a capture around the whole pattern does not move where it begins.
     else if (n.kind === 'describedAs' || n.kind === 'capture') visit(n.item, first)
     else for (const child of children(n)) visit(child, false)
-    seen.add(n)
+    if (first) meta.skipsFirst = true
+    else meta.skipsLater = true
   }
   visit(node, true)
 }
-const skipsSeenFirst = new WeakSet<Node>()
-const skipsSeenLater = new WeakSet<Node>()
 
 /** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
 function checkLookBehinds(node: Node): void {
-  if (lookBehindsSeen.has(node)) return
+  const meta = metaOf(node)
+  if (meta.lookBehinds) return
   counted.checkVisits++
   if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
     throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))
   for (const child of children(node)) checkLookBehinds(child)
-  lookBehindsSeen.add(node)
+  meta.lookBehinds = true
 }
-const lookBehindsSeen = new WeakSet<Node>()
 
 /**
  * `LIMITS` again, and the rule for names, for every node of a pattern on its first use. The
@@ -1011,7 +1014,8 @@ const lookBehindsSeen = new WeakSet<Node>()
  * plain objects by it.
  */
 function checkLimits(node: Node): void {
-  if (limitsSeen.has(node)) return
+  const meta = metaOf(node)
+  if (meta.limits) return
   counted.checkVisits++
   const named = (what: string, name: unknown) => {
     if (typeof name !== 'string' || !isIdentifier(name))
@@ -1037,9 +1041,8 @@ function checkLimits(node: Node): void {
       break
   }
   for (const child of children(node)) checkLimits(child)
-  limitsSeen.add(node)
+  meta.limits = true
 }
-const limitsSeen = new WeakSet<Node>()
 
 function lookBehind(previous: Piece, where: string): Node {
   const item = toNode(previous, where)
@@ -1048,7 +1051,7 @@ function lookBehind(previous: Piece, where: string): Node {
 }
 
 const lookBehindMessage = (where: string, item: Node) =>
-  `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${describe(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
+  `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${brief(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
 
 const twice = (name: string) =>
   new PatternError(
@@ -1093,7 +1096,7 @@ function charsNode(spec: string, negated: boolean, where: string): Node {
 }
 
 const noun = (ranges: Ranges, label: string, plural: string): Node =>
-  freezeNode({ kind: 'chars', ranges: normalize(ranges), label, plural })
+  adopt({ kind: 'chars', ranges: normalize(ranges), label, plural } as Node)
 
 /** The named characters, as nodes. The translator matches regex classes against these. */
 export const NOUNS = {
@@ -1105,8 +1108,8 @@ export const NOUNS = {
   wordChar: noun([[48, 57], [65, 90], [95, 95], [97, 122]], 'a word character', 'word characters'),
   whitespace: noun(WHITESPACE, 'whitespace', 'whitespace'),
   blank: noun([[9, 9], [32, 32]], 'a space or tab', 'spaces or tabs'),
-  anyChar: freezeNode({ kind: 'anyChar' } as Node),
-  lineBreak: freezeNode({
+  anyChar: adopt<Node>({ kind: 'anyChar' }),
+  lineBreak: adopt<Node>({
     kind: 'describedAs',
     label: 'a line break',
     item: {
@@ -1123,7 +1126,7 @@ export const NOUNS = {
 type NounName = keyof typeof NOUNS
 
 /** `wordBoundary()`: a word character on exactly one side of here, read aloud as what it is. */
-export const WORD_BOUNDARY: Node = freezeNode({
+export const WORD_BOUNDARY: Node = adopt<Node>({
   kind: 'describedAs',
   label: 'a word boundary',
   item: {
@@ -1136,7 +1139,7 @@ export const WORD_BOUNDARY: Node = freezeNode({
 } as Node)
 
 /** `restOfLine()`: any characters but a line break, read aloud as what it is. */
-export const REST_OF_LINE: Node = freezeNode({
+export const REST_OF_LINE: Node = adopt<Node>({
   kind: 'describedAs',
   label: 'the rest of the line',
   item: { kind: 'repeat', item: { kind: 'chars', ranges: [[10, 10], [13, 13]], negated: true }, min: 0, max: null },

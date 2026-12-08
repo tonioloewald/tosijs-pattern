@@ -112,6 +112,11 @@ export const LIMITS = Object.freeze({
   name: 100,
   /** How deep a pattern may nest: the engine and every check recurse once a level. */
   depth: 200,
+  /**
+   * How many nodes a pattern is when written out as a tree, a piece used in two places counted
+   * twice. `describe()`, `toCode()` and JSON all write it out, so this is what bounds them.
+   */
+  size: 1_000_000,
 })
 
 export const KINDS: readonly Kind[] = [
@@ -149,20 +154,72 @@ export const KINDS: readonly Kind[] = [
  * too, so nothing inside a look-behind can scan the text without bound.
  */
 /**
+ * What the library has worked out about a node, kept ON the node in a hidden property (a
+ * symbol key, not enumerable: JSON, spread and comparison do not see it).
+ *
+ * It was kept in weak tables keyed by node. On V8 those slow down sharply once they hold a few
+ * million keys, and the tables were shared by every pattern in the process: a hundred large
+ * patterns made every later one slow to read. A record on the node costs nothing to find and
+ * goes when the node goes.
+ */
+const META = Symbol('tosijs-pattern')
+export interface Meta {
+  /** The node this record is for: the same property copied onto another object, or seen through a proxy, is not it. */
+  readonly self: object
+  /** Made or validated by this library, and frozen. */
+  sealed?: true
+  height?: number
+  size?: number
+  widthKnown?: true
+  width?: number | null
+  capturing?: boolean
+  /** The capture check's answer, per context it was asked in. */
+  captures?: Map<string, ReadonlySet<string>>
+  skipsFirst?: true
+  skipsLater?: true
+  lookBehinds?: true
+  limits?: true
+  messages?: Map<string | number, string>
+  stripped?: Node
+}
+/** For a node frozen before it had a record. The library's own nodes get theirs as they are made. */
+const strays = new WeakMap<object, Meta>()
+
+/** The record for `node`, made on first asking. */
+export function metaOf(node: Node): Meta {
+  const own = (node as { [META]?: Meta })[META]
+  if (own !== undefined && own.self === node) return own
+  let m = strays.get(node)
+  if (m) return m
+  m = { self: node }
+  if (Object.isExtensible(node)) Object.defineProperty(node, META, { value: m })
+  else strays.set(node, m)
+  return m
+}
+
+/** The record of a node this library sealed, or undefined: asking does not make one. */
+export function sealedMeta(x: unknown): Meta | undefined {
+  if (typeof x !== 'object' || x === null) return undefined
+  const own = (x as { [META]?: Meta })[META]
+  const m = own !== undefined && own.self === x ? own : strays.get(x)
+  return m?.sealed ? m : undefined
+}
+
+/**
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
  * timed): widths and heights worked out, nodes read by `admit`, nodes visited by the first-use checks, names
  * handled by the capture check, regex nodes translated.
  */
 export const counted = { widths: 0, heights: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
 
-const widthMemo = new WeakMap<Node, number | null>()
 export function fixedWidth(node: Node): number | null {
   // Once per node: an option list asked its first option twice, so each level of nested choice
   // doubled the work, and a pattern a few kilobytes long took hours to read.
-  const known = widthMemo.get(node)
-  if (known !== undefined) return known
+  const m = metaOf(node)
+  if (m.widthKnown) return m.width as number | null
   const width = widthOf(node)
-  widthMemo.set(node, width)
+  m.width = width
+  m.widthKnown = true
   return width
 }
 
@@ -245,30 +302,44 @@ export function children(node: Node): readonly Node[] {
 }
 const NO_NODES: readonly Node[] = Object.freeze([])
 
-const heightMemo = new WeakMap<Node, number>()
 /**
  * How many levels a node's tree has (a leaf is 1). Once per node, so a sub-pattern used in many
  * places is measured once. Patterns are made from the inside out, and each node is measured as
  * it is made, so this never recurses more than a level or two.
  */
 export function heightOf(node: Node): number {
-  let h = heightMemo.get(node)
-  if (h !== undefined) return h
+  const m = metaOf(node)
+  if (m.height !== undefined) return m.height
   counted.heights++
-  h = 1
+  let h = 1
   for (const child of children(node)) h = Math.max(h, 1 + heightOf(child))
-  heightMemo.set(node, h)
+  m.height = h
   return h
 }
 
-const capturingMemo = new WeakMap<Node, boolean>()
+/**
+ * How many nodes a node's tree is when WRITTEN OUT: a piece used in two places counts twice.
+ * `pattern.oneOf(p, p)` repeated doubles it each time, while the pattern itself grows by one
+ * node, so this is what `describe()`, `toCode()` and JSON cost, and what `LIMITS.size` bounds.
+ * Once per node; it stops counting past the largest exact integer.
+ */
+export function sizeOf(node: Node): number {
+  const m = metaOf(node)
+  if (m.size !== undefined) return m.size
+  let n = 1
+  for (const child of children(node)) n = Math.min(n + sizeOf(child), Number.MAX_SAFE_INTEGER)
+  m.size = n
+  return n
+}
+
 /**
  * Whether a match of `node` can carry captures: whether a `capture` is anywhere inside it.
  * A repetition keeps a list of its items' captures only when this is true; otherwise its value
  * is the text it matched and nothing is collected per item.
  */
 export function capturing(node: Node): boolean {
-  let known = capturingMemo.get(node)
+  const m = metaOf(node)
+  let known = m.capturing
   if (known !== undefined) return known
   switch (node.kind) {
     case 'capture':
@@ -299,6 +370,6 @@ export function capturing(node: Node): boolean {
     default:
       known = false
   }
-  capturingMemo.set(node, known)
+  m.capturing = known
   return known
 }

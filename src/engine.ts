@@ -14,7 +14,7 @@
  * not discovered by them.
  */
 import type { Node } from './nodes'
-import { capturing, fixedWidth } from './nodes'
+import { capturing, fixedWidth, metaOf, sizeOf } from './nodes'
 import { inRanges } from './chars'
 import { describe as describeNode } from './describe'
 
@@ -94,12 +94,11 @@ function fail(ctx: Context, at: number, what: string): null {
  * long literal, a long label, a separator's description), which no step paid for. The same
  * string each time also means the host hashes it once.
  */
-const messages = new WeakMap<Node, Map<string | number, string>>()
 /** How many messages have been built, so a test can COUNT that work (it is never timed). */
 export const built = { messages: 0 }
 function said(node: Node, key: string | number, build: () => string): string {
-  let m = messages.get(node)
-  if (!m) messages.set(node, (m = new Map()))
+  const meta = metaOf(node)
+  const m = (meta.messages ??= new Map())
   let s = m.get(key)
   if (s === undefined) {
     built.messages++
@@ -172,17 +171,20 @@ const isDigit = (c: number) => c >= 48 && c <= 57
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
 
-/** A look-behind's width, worked out once per node. */
-const widths = new WeakMap<Node, number>()
+/** A look-behind's width (`fixedWidth` works it out once per node). */
 function widthOf(item: Node): number {
-  let w = widths.get(item)
-  if (w === undefined) {
-    const f = fixedWidth(item)
-    if (f === null) throw new Error('a look-behind must have one fixed length') // refused before the engine runs
-    widths.set(item, (w = f))
-  }
+  const w = fixedWidth(item)
+  if (w === null) throw new Error('a look-behind must have one fixed length') // refused before the engine runs
   return w
 }
+
+/**
+ * A node in a few words, for a message. A full description of a large pattern is as large as the
+ * pattern written out (and one that reuses pieces is far larger than the pattern), so only a
+ * small one is described; a large one is named by its kind.
+ */
+export const brief = (node: Node): string => (sizeOf(node) <= BRIEF_NODES ? describeNode(node) : expectation(node))
+const BRIEF_NODES = 64
 
 export function match(node: Node, ctx: Context, pos: number): Hit | null {
   step(ctx)
@@ -529,7 +531,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
           texts[name] = row[name] = input.slice(from, at)
           if (!last) {
             const sep = match(node.separator!, ctx, at)
-            if (!sep) return fail(ctx, at, said(node, i, () => `${describeNode(node.separator!)} before ${node.names[i + 1]}`))
+            if (!sep) return fail(ctx, at, said(node, i, () => `${said(node.separator!, 'brief', () => brief(node.separator!))} before ${node.names[i + 1]}`))
             at = sep.end
           }
         }

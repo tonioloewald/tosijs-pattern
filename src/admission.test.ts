@@ -13,7 +13,9 @@
  */
 import { describe, expect, test } from 'bun:test'
 import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node, type Options } from './index'
-import { children, counted, fixedWidth } from './nodes'
+import { readFileSync, readdirSync } from 'fs'
+import { join } from 'path'
+import { children, counted, fixedWidth, sizeOf } from './nodes'
 import { trustedPattern } from './pattern'
 
 /** `wrap` applied `n` times around `inner`. */
@@ -282,6 +284,107 @@ describe('reading a pattern is linear in what it is given', () => {
   })
 })
 
+describe('a pattern written out is bounded, and what is known about a node is kept on it', () => {
+  // A piece used twice is one node in the pattern and two in its description or its JSON. Each
+  // level of oneOf(p, p) doubles that: 40 levels could not be described, saved or read back.
+  test('the written-out size is limited where the pattern is made', () => {
+    let p = pattern.text('a')
+    for (let i = 0; i < 18; i++) p = pattern.oneOf(p, p)
+    expect(sizeOf(p.node)).toBe(2 ** 19 - 1)
+    expect(roundTrip(p).toJSON()).toEqual(p.toJSON())
+    expect(() => pattern.oneOf(p, p).oneOf(p, p)).toThrow(/written out is at most 1000000 nodes/)
+    const twice = (x: unknown) => ({ kind: 'oneOf', options: [x, x] })
+    expect(() => fromJSON(nest({ kind: 'literal', text: 'a' }, 20, twice))).toThrow(/\$: written out, this pattern is more than 1000000 nodes/)
+    expect(() => new Pattern(nest({ kind: 'literal', text: 'a' }, 20, twice) as Node)).toThrow(/more than 1000000 nodes/)
+    // and reading stops there: it does not read ten million objects to refuse them
+    const many = { kind: 'sequence', items: Array.from({ length: LIMITS.size + 5 }, () => ({ kind: 'anyChar' })) }
+    const reading = work(() => expect(() => fromJSON(many)).toThrow(/more than 1000000 nodes/))
+    expect(reading.nodesRead).toBeLessThanOrEqual(LIMITS.size)
+  })
+
+  // The engine described a missing separator in full, each time a new column failed: with a
+  // separator that reuses a piece at 25 levels, 11 steps took 5 GB.
+  test('a message describes a small piece and only names a large one', () => {
+    let q = pattern.text('a')
+    for (let i = 0; i < 16; i++) q = pattern.oneOf(q, q)
+    const wide = pattern.columns(['a', 'b'], { separatedBy: pattern.text(',').group(q) }).parse('x')
+    expect(wide.ok ? [] : wide.error.expected).toEqual(['","', 'sequence before b'])
+    const small = pattern.columns(['a', 'b'], { separatedBy: pattern.text(',').whitespace(0, Infinity) }).parse('x')
+    expect(small.ok ? [] : small.error.expected).toEqual(['","', `${pattern.text(',').whitespace(0, Infinity).describe()} before b`])
+    // the builder's refusal of a look-behind that varies, too
+    const varies = pattern.oneOf(q, pattern.digits())
+    expect(() => pattern.ifPrecededBy(varies)).toThrow(/and oneOf varies/)
+    expect(() => pattern.ifPrecededBy(pattern.digits())).toThrow(/and one or more digits varies|and digits varies|varies/)
+  })
+
+  // The records were in tables keyed by node. V8's weak tables slow sharply past a few million
+  // keys, and the tables were the whole process's: a hundred large patterns slowed every later one.
+  test('no table is keyed by node', () => {
+    const src = join(import.meta.dir)
+    const files = [...readdirSync(src).map((f) => join(src, f)), ...readdirSync(join(src, 'regex')).map((f) => join(src, 'regex', f))].filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    const tables = files.flatMap((f) =>
+      readFileSync(f, 'utf8')
+        .split('\n')
+        .filter((line) => /new Weak(Map|Set)/.test(line))
+        .map((line) => `${f.slice(src.length + 1)}: ${line.trim().split(' ').slice(0, 2).join(' ')}`)
+    )
+    // `strays`: only a node frozen before it had a record (none of the library's own are).
+    // `made`: one entry per Pattern object, not per node.
+    expect(tables.sort()).toEqual(['nodes.ts: const strays', 'pattern.ts: const made'])
+  })
+
+  test('a node’s record is on the node, unseen, and cannot be borrowed', () => {
+    const real = pattern.digits().as('n').node
+    expect(Object.keys(real)).toEqual(['kind', 'name', 'item'])
+    expect(JSON.parse(JSON.stringify(real))).toEqual(real)
+    expect({ ...real }).toEqual(real)
+    const [key] = Object.getOwnPropertySymbols(real)
+    expect(typeof key).toBe('symbol')
+    // the same record on another object does not make that object one of the library's
+    const forged = Object.defineProperty({ kind: 'literal', text: { length: -10 } }, key!, { value: (real as unknown as Record<symbol, unknown>)[key!] })
+    expect(() => new Pattern(forged as unknown as Node)).toThrow(/\$\.text/)
+    // nor does seeing a real node through a proxy: it is read like anything else
+    const seen = work(() => expect(new Pattern(new Proxy(real, {})).toJSON()).toEqual(real))
+    expect(seen.nodesRead).toBeGreaterThan(0)
+    // a real node is taken as it is
+    expect(work(() => new Pattern(real)).nodesRead).toBe(0)
+  })
+
+  test('a list is read in one pass, and a bad item stops it', () => {
+    let reads = 0
+    const hollow = new Proxy(new Array(1000), { get: (t, k, r) => (typeof k === 'string' && /^\d+$/.test(k) && reads++, Reflect.get(t, k, r)) })
+    expect(() => fromJSON({ kind: 'sequence', items: hollow })).toThrow(/\$\.items\[0\]/)
+    expect(reads).toBe(1)
+    reads = 0
+    expect(() => fromJSON({ kind: 'columns', names: hollow, widths: [1], separator: null })).toThrow(/\$\.names/)
+    expect(reads).toBe(1)
+    reads = 0
+    expect(() => fromJSON({ kind: 'chars', ranges: hollow })).toThrow(/\$\.ranges\[0\]/)
+    expect(reads).toBe(1)
+  })
+
+  // What the builder is given goes into a node unread by `admit`, so it is read once there too.
+  test('the builder reads each option once', () => {
+    const shifting = (key: string, first: unknown, later: unknown) => {
+      let reads = 0
+      return Object.defineProperty({}, key, { enumerable: true, get: () => (reads++ === 0 ? first : later) })
+    }
+    const long = 'x'.repeat(1_000)
+    expect(pattern.quoted('"', shifting('escape', '\\', long)).toJSON()).toEqual({ kind: 'quoted', quote: '"', escape: '\\' })
+    expect(pattern.balanced('(', ')', shifting('escape', '\\', long)).toJSON()).toMatchObject({ escape: '\\' })
+    expect(pattern.balanced('(', ')', shifting('quotes', '"', long)).toJSON()).toMatchObject({ quotes: '"', escape: '\\' })
+    // the names are looked at to tell the two forms apart, then copied, and the COPY is checked and kept
+    let nameReads = 0
+    const names = new Proxy(['a', 'b'], { get: (t, k, r) => (k === '0' ? (nameReads++ < 2 ? 'a' : '__proto__') : Reflect.get(t, k, r)) })
+    expect((pattern.columns(names, { separatedBy: ',' }).toJSON() as Extract<Node, { kind: 'columns' }>).names).toEqual(['a', 'b'])
+    expect(nameReads).toBe(2)
+    // and a delimiter is a string, whatever has a length
+    for (const bad of [{ length: 1 }, ['"'], 7, null])
+      expect(() => pattern.quoted(bad as unknown as string)).toThrow(PatternError)
+    expect(() => pattern.balanced({ length: 1 } as unknown as string, ')')).toThrow(PatternError)
+  })
+})
+
 describe('a piece used in two places is checked for each place', () => {
   // The checks remember a node, so what they remember must be per place it can be used. Each
   // pair is run in both orders, on fresh pieces: the answer must not depend on which came first.
@@ -390,6 +493,22 @@ describe('what a replacement adds is charged', () => {
     for (const run of [(o: Options) => pattern.digits().replaceAll('a1', '#', o), (o: Options) => pattern.digits().replaceFirst('a1', '#', o)])
       expect(() => run({ meter: Object.freeze({ steps: 0 }) })).toThrow(/meter/)
   })
+  // Its length is charged, so anything else with a "length" ran the count backwards.
+  test('a replacement is a string or a function', () => {
+    for (const bad of [{ length: -1_000_000 }, { length: 'x' }, ['#'], 7, null, undefined]) {
+      const meter = { steps: 0 }
+      for (const run of [() => pattern.digit().replaceAll('a1b2', bad as unknown as string, { meter }), () => pattern.digit().replaceFirst('a1b2', bad as unknown as string, { meter })])
+        expect(run).toThrow(/the replacement is a template \(a string\) or a function/)
+      expect(meter.steps).toBe(0)
+    }
+  })
+  // A literal is charged whole before it is compared, so the count can pass the budget by its length.
+  test('the count can pass the budget by one literal, never by more', () => {
+    const meter = { steps: 0 }
+    const e = refusal(() => pattern.text('x'.repeat(1_000)).find('y', { maxSteps: 10, meter })) as PatternBudgetError
+    expect(e).toBeInstanceOf(PatternBudgetError)
+    expect([e.steps, meter.steps]).toEqual([1_001, 1_001])
+  })
   test('templates and functions mean what they did', () => {
     const p = pattern.digits().as('n')
     expect(p.replaceAll('a1b22', '[{n}]')).toBe('a[1]b[22]')
@@ -449,6 +568,31 @@ describe('translating a regex is a front end: linear, and capped', () => {
     expect(code('\\k'.repeat(5_000))).toBe('ok')
     // within the group limit, but the pattern it becomes is deeper than a pattern may be
     expect(code(`(?<=${nestLook(150)}|bb)x`)).toBe('too-large')
+  })
+  // The size limit bounds what is read; a short regex could still ask for seconds of work.
+  test('the work of translating is counted, and the same set is checked once', () => {
+    // 476 times the same 196,608-character set under iu was 5 seconds: every character, every time
+    expect(code('[\\u{20000}-\\u{4FFFF}]'.repeat(476), 'iu')).toBe('ok')
+    // different sets of that size add up, and past the limit the regex is refused
+    const sets = Array.from({ length: 30 }, (_, i) => `[\\u{${(0x20000 + i).toString(16)}}-\\u{4FFFF}]`).join('')
+    expect(code(sets, 'iu')).toBe('too-large')
+    // options are compared in one sweep (every pair was a second for 5,000 options)
+    const words = Array.from({ length: 5_000 }, (_, i) => String.fromCodePoint(0x4e00 + i) + 'x')
+    expect(code(`(?:${words.join('|')})z`)).toBe('ok')
+    // and the refusal still names the first two options that collide
+    const said = refusal(() => fromRegex('(?:ab|cd|ae|cf)x')) as RegexRefusal
+    expect([said.code, /options (\d+) and (\d+)/.exec(said.message)?.slice(1)]).toEqual(['alternation-backtracks', ['1', '3']])
+    // the FIRST later option that collides, when several do
+    const first = refusal(() => fromRegex('(?:ab|ac|ad|ae)x')) as RegexRefusal
+    expect(/options (\d+) and (\d+)/.exec(first.message)?.slice(1)).toEqual(['1', '2'])
+    const second = refusal(() => fromRegex('(?:ab|cd|ce|cf|ag)x')) as RegexRefusal
+    expect(/options (\d+) and (\d+)/.exec(second.message)?.slice(1)).toEqual(['1', '5'])
+    // an option that can start two ways collides with the earlier of the two it meets
+    const two = refusal(() => fromRegex('(?:[ac]x|cy|az)w')) as RegexRefusal
+    expect(/options (\d+) and (\d+)/.exec(two.message)?.slice(1)).toEqual(['1', '2'])
+    // a count no pattern can hold
+    expect(code(`a{${'9'.repeat(40)}}`)).toBe('too-large')
+    expect(fromRegex('a{3}').find('aaaa')?.text).toBe('aaa')
   })
   test('a group name a capture cannot have is refused with a code, however the group is translated', () => {
     const long = 'n'.repeat(LIMITS.name + 1)

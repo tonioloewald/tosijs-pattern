@@ -83,6 +83,13 @@ const LONG_S = 0x17f
  */
 export const MAX_REGEX_SOURCE = 100_000
 
+/**
+ * The most work the translator does on one regex, in units of a code point looked at or a pair
+ * of ranges compared. The size limit bounds what is READ; a short regex can still ask for a lot
+ * (the i flag over a large set looks at every character in it), so the work is counted too.
+ */
+export const MAX_TRANSLATION_WORK = 4_000_000
+
 export function parseRegex(source: string, flagString: string): { ast: RNode; flags: Flags } {
   if (source.length > MAX_REGEX_SOURCE)
     throw new RegexRefusal('too-large', 0, `the regex is ${source.length} characters, and the translator reads at most ${MAX_REGEX_SOURCE}`, 'Split it, or write the pattern directly')
@@ -111,6 +118,15 @@ class Parser {
   pos = 0
   groups = 0
   depth = 0
+  work = 0
+  /** Sets already checked under the i flag, so the same set many times is one check. */
+  readonly #folded = new Set<string>()
+  /** Count translation work, and refuse when it passes the limit. */
+  spend(n: number, at: number): void {
+    this.work += n
+    if (this.work > MAX_TRANSLATION_WORK)
+      throw new RegexRefusal('too-large', at, 'this regex is too much work to translate (a very large set under the i flag, many times over)', 'Narrow the set, or drop the i flag where case does not matter')
+  }
   /** Whether the source has a named group, which decides what `\\k` means: worked out once. */
   #named: boolean | undefined
   get named(): boolean {
@@ -213,7 +229,11 @@ class Parser {
   digits(): number | null {
     const start = this.pos
     while (this.pos < this.src.length && this.src.charCodeAt(this.pos) >= 48 && this.src.charCodeAt(this.pos) <= 57) this.pos++
-    return this.pos > start ? Number(this.src.slice(start, this.pos)) : null
+    if (this.pos === start) return null
+    const n = Number(this.src.slice(start, this.pos))
+    // A count a pattern can hold, and JSON can carry: `{9999999999999999999}` read as Infinity.
+    if (!Number.isSafeInteger(n)) throw new RegexRefusal('too-large', start, 'a repetition count this large is not a number a pattern can hold')
+    return n
   }
 
   atom(): RNode {
@@ -333,12 +353,17 @@ class Parser {
       if (b >= 128) {
         if (b - Math.max(a, 128) > 0x30000)
           throw new RegexRefusal('caseless-non-ascii', at, 'the i flag on a set this large beyond ASCII needs Unicode case tables')
+        // Every character of the range is looked at: once per range, however often it is written.
+        const key = `${a}-${b}`
+        if (this.#folded.has(key)) continue
+        this.spend(b - Math.max(a, 128) + 1, at)
         for (let cp = Math.max(a, 128); cp <= b; cp++) {
           if (this.flags.u && (cp === KELVIN || cp === LONG_S)) continue
           const ch = String.fromCodePoint(cp)
           if (ch.toLowerCase() !== ch || ch.toUpperCase() !== ch)
             throw new RegexRefusal('caseless-non-ascii', at, `the i flag on ${JSON.stringify(ch)} (beyond ASCII) needs Unicode case tables, which Pattern does not carry yet`)
         }
+        this.#folded.add(key)
       }
     }
     if (this.flags.u) {

@@ -15,25 +15,25 @@
  * and no message quotes more than a little of the input.
  */
 import type { Node, Ranges } from './nodes'
-import { KINDS, LIMITS, children, counted, fixedWidth, heightOf } from './nodes'
+import { KINDS, LIMITS, children, counted, fixedWidth, heightOf, metaOf, sealedMeta, sizeOf } from './nodes'
 import { normalize, isIdentifier } from './chars'
 import { PatternError } from './error'
 
-/** Nodes this library made or validated: frozen, well-formed, within the limits. */
-const admitted = new WeakSet<Node>()
-export const isAdmitted = (node: unknown): node is Node =>
-  typeof node === 'object' && node !== null && admitted.has(node as Node)
+/** Whether this library made or validated `node`: frozen, well-formed, within the limits. */
+export const isAdmitted = (node: unknown): node is Node => sealedMeta(node) !== undefined
 
-/** Freeze a node and the arrays it owns (its children are done already). */
+/** Freeze a node and the arrays it owns (its children are done already), and record that. */
 function seal<T extends Node>(node: T): T {
+  const m = metaOf(node) // its record, attached while the node can still take one
   for (const v of Object.values(node))
     if (Array.isArray(v) && !Object.isFrozen(v)) {
       for (const x of v) if (Array.isArray(x)) Object.freeze(x) // a range pair
       Object.freeze(v)
     }
   Object.freeze(node)
-  admitted.add(node)
+  m.sealed = true
   heightOf(node) // measured now, while its children are a step away
+  sizeOf(node)
   return node
 }
 
@@ -42,7 +42,7 @@ function seal<T extends Node>(node: T): T {
  * fields are NOT re-read: only code in this package may call this.
  */
 export function adopt<T extends Node>(node: T): T {
-  if (admitted.has(node)) return node
+  if (isAdmitted(node)) return node
   for (const child of children(node)) adopt(child)
   return seal(node)
 }
@@ -52,7 +52,14 @@ type Seen = Map<object, Node | typeof VISITING>
 
 /** Validate `json` as a pattern node and return the node made from it. Throws `PatternError` with the path. */
 export function admit(json: unknown): Node {
-  return node(json, '$', 0, new Map())
+  return written(node(json, '$', 0, new Map()), '$')
+}
+
+/** A piece used in two places is written twice: the pattern written out must fit too. */
+function written(n: Node, at: string): Node {
+  if (sizeOf(n) > LIMITS.size)
+    throw new PatternError(`${at}: written out, this pattern is more than ${LIMITS.size} nodes (a piece used in two places counts twice)`)
+  return n
 }
 
 /**
@@ -62,7 +69,7 @@ export function admit(json: unknown): Node {
  */
 export function admitAll(steps: readonly unknown[]): Node[] {
   const seen: Seen = new Map()
-  return steps.map((step, i) => node(step, steps.length === 1 ? '$' : `$[${i}]`, 0, seen))
+  return steps.map((step, i) => written(node(step, steps.length === 1 ? '$' : `$[${i}]`, 0, seen), steps.length === 1 ? '$' : `$[${i}]`))
 }
 
 /** A value shown in a message, never at length. */
@@ -74,11 +81,13 @@ function node(x: unknown, at: string, depth: number, seen: Seen): Node {
   if (!x || typeof x !== 'object' || Array.isArray(x))
     throw new PatternError(`${at}: expected a pattern node (an object)`)
   // One of ours already: validated when it was made, and frozen since.
-  if (admitted.has(x as Node)) return fits(x as Node, at, depth)
+  if (isAdmitted(x)) return fits(x, at, depth)
   const before = seen.get(x)
   if (before === VISITING) throw new PatternError(`${at}: a pattern cannot contain itself`)
   // The same object in a second place: admitted once, however many places use it.
   if (before) return fits(before, at, depth)
+  // Stop reading once there are more objects than a pattern may have nodes.
+  if (seen.size >= LIMITS.size) throw new PatternError(`${at}: more than ${LIMITS.size} nodes`)
   seen.set(x, VISITING)
   const made = seal(read(x as Record<string, unknown>, at, depth, seen))
   seen.set(x, made)
@@ -129,10 +138,13 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
   const child = (k: string) => node(o[k], `${at}.${k}`, depth + 1, seen)
   const list = (k: string, min: number) => {
     const given = o[k]
-    const v: unknown[] | null = Array.isArray(given) ? [...given] : null
-    if (!v || v.length < min)
-      throw new PatternError(`${at}.${k}: expected a list of at least ${min} nodes`)
-    return v.map((c, i) => node(c, `${at}.${k}[${i}]`, depth + 1, seen))
+    const n = Array.isArray(given) ? given.length : -1
+    if (n < min) throw new PatternError(`${at}.${k}: expected a list of at least ${min} nodes`)
+    // One pass, each item read once and checked as it is read: a list with a length and nothing
+    // in it is refused at its first item, not after being copied.
+    const out: Node[] = []
+    for (let i = 0; i < n; i++) out.push(node((given as unknown[])[i], `${at}.${k}[${i}]`, depth + 1, seen))
+    return out
   }
   switch (kind) {
     case 'literal': {
@@ -142,18 +154,18 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     }
     case 'chars': {
       const givenRanges = o.ranges
-      const r: unknown[] | null = Array.isArray(givenRanges) ? [...givenRanges] : null
-      if (!r || r.length === 0)
-        throw new PatternError(`${at}.ranges: expected a non-empty list of [from, to] pairs`)
+      const count = Array.isArray(givenRanges) ? givenRanges.length : 0
+      if (count === 0) throw new PatternError(`${at}.ranges: expected a non-empty list of [from, to] pairs`)
       const code = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0x10ffff
-      const ranges: Ranges = r.map((given, i) => {
-        const pair: unknown[] | null = Array.isArray(given) ? [...given] : null
-        const from = pair?.[0]
-        const to = pair?.[1]
-        if (!pair || pair.length !== 2 || !code(from) || !code(to))
-          throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
-        return [from, to]
-      })
+      const ranges: Ranges = []
+      for (let i = 0; i < count; i++) {
+        const pair = (givenRanges as unknown[])[i]
+        const two = Array.isArray(pair) && pair.length === 2
+        const from: unknown = two ? pair[0] : undefined
+        const to: unknown = two ? pair[1] : undefined
+        if (!two || !code(from) || !code(to)) throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
+        ranges.push([from, to])
+      }
       const l = str('label', true)
       const plural = str('plural', true)
       return {
@@ -229,22 +241,37 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       }
     case 'columns': {
       const givenNames = o.names
-      const names: unknown[] | null = Array.isArray(givenNames) ? [...givenNames] : null
-      if (!names || !names.length || !names.every((n): n is string => typeof n === 'string' && isIdentifier(n)))
-        throw new PatternError(`${at}.names: expected a list of identifiers`)
-      for (const n of names) named(`${at}.names`, n)
-      if (new Set(names).size !== names.length) throw new PatternError(`${at}.names: a name appears twice`)
+      const nameCount = Array.isArray(givenNames) ? givenNames.length : 0
+      if (nameCount === 0) throw new PatternError(`${at}.names: expected a list of identifiers`)
+      const names: string[] = []
+      const taken = new Set<string>()
+      for (let i = 0; i < nameCount; i++) {
+        const n: unknown = (givenNames as unknown[])[i]
+        if (typeof n !== 'string' || !isIdentifier(n)) throw new PatternError(`${at}.names: expected a list of identifiers`)
+        named(`${at}.names`, n)
+        if (taken.has(n)) throw new PatternError(`${at}.names: a name appears twice`)
+        taken.add(n)
+        names.push(n)
+      }
       const givenWidths = o.widths
-      const widths: unknown[] | null = Array.isArray(givenWidths) ? [...givenWidths] : null
       const separator = o.separator
+      const hasWidths = Array.isArray(givenWidths)
       const hasSeparator = separator !== null && separator !== undefined
-      if ((widths !== null) === hasSeparator) throw new PatternError(`${at}: give widths or a separator, not both or neither`)
-      if (widths && (widths.length !== names.length || !widths.every((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0)))
-        throw new PatternError(`${at}.widths: expected one whole number > 0 per name`)
+      if (hasWidths === hasSeparator) throw new PatternError(`${at}: give widths or a separator, not both or neither`)
+      let widths: number[] | null = null
+      if (hasWidths) {
+        if (givenWidths.length !== names.length) throw new PatternError(`${at}.widths: expected one whole number > 0 per name`)
+        widths = []
+        for (let i = 0; i < names.length; i++) {
+          const w: unknown = givenWidths[i]
+          if (typeof w !== 'number' || !Number.isInteger(w) || w <= 0) throw new PatternError(`${at}.widths: expected one whole number > 0 per name`)
+          widths.push(w)
+        }
+      }
       return {
         kind,
         names,
-        widths: widths as number[] | null,
+        widths,
         separator: hasSeparator ? node(separator, `${at}.separator`, depth + 1, seen) : null,
       }
     }

@@ -28,7 +28,7 @@ import type { Node, Ranges } from '../nodes'
 import { complement, intersect, union, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, trustedPattern, type Pattern } from '../pattern'
 import { isIdentifier } from '../chars'
-import { counted, fixedWidth, heightOf, LIMITS } from '../nodes'
+import { counted, fixedWidth, heightOf, LIMITS, metaOf } from '../nodes'
 import { parseRegex, RegexRefusal, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -321,14 +321,17 @@ class Translator {
     const options = n.options.map((o) => this.translate(o, k, inList, inLook))
     if (!k.always) {
       const starts = n.options.map(consumes)
+      // For each option, the first later one it shares a starting character with: found in one
+      // sweep (comparing every pair was quadratic: 5,000 options took a second).
+      const later = firstOverlaps(starts)
       for (let i = 0; i < n.options.length; i++) {
         const oi = n.options[i]!
         if (nullable(oi) && i < n.options.length - 1)
           throw new RegexRefusal('alternation-backtracks', oi.at, `option ${i + 1} of this | can match nothing, so a regex tries the later options when the rest fails`, 'Put the option that can match nothing last')
-        for (let j = i + 1; j < n.options.length; j++) {
+        const j = later[i]
+        if (j !== undefined) {
           const both = intersect(starts[i]!, starts[j]!)
-          if (both.length)
-            throw new RegexRefusal('alternation-backtracks', n.options[j]!.at, `options ${i + 1} and ${j + 1} of this | can both start with ${quote(both)}, so the regex retries the later one when the rest fails`, 'Make the options start differently, or put the longer one first and say where it ends')
+          throw new RegexRefusal('alternation-backtracks', n.options[j]!.at, `options ${i + 1} and ${j + 1} of this | can both start with ${quote(both)}, so the regex retries the later one when the rest fails`, 'Make the options start differently, or put the longer one first and say where it ends')
         }
         const last = n.options[n.options.length - 1]!
         if (i < n.options.length - 1 && nullable(last)) {
@@ -409,6 +412,42 @@ const canJoin = (a: Literal, b: Literal) =>
 
 /** The same node without captures: for zero-width checks, which record nothing. */
 /**
+ * For each set of characters, the index of the first LATER set that shares a character with it,
+ * if any. One sweep from the last set to the first, keeping which set owns each range so far
+ * (the earliest of those seen, since each new one takes over what it covers).
+ */
+function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
+  const owners: Array<[number, number, number]> = [] // [from, to, set]: sorted and disjoint
+  const out = new Array<number | undefined>(sets.length)
+  for (let i = sets.length - 1; i >= 0; i--) {
+    let first: number | undefined
+    for (const [a, b] of sets[i]!) {
+      let lo = 0
+      let hi = owners.length
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (owners[mid]![1] < a) lo = mid + 1
+        else hi = mid
+      }
+      let end = lo
+      while (end < owners.length && owners[end]![0] <= b) {
+        const owner = owners[end]![2]
+        if (owner !== i && (first === undefined || owner < first)) first = owner
+        end++
+      }
+      // This set takes over [a, b]: what the overlapped ranges cover outside it stays theirs.
+      const now: Array<[number, number, number]> = []
+      if (lo < end && owners[lo]![0] < a) now.push([owners[lo]![0], a - 1, owners[lo]![2]])
+      now.push([a, b, i])
+      if (lo < end && owners[end - 1]![1] > b) now.push([b + 1, owners[end - 1]![1], owners[end - 1]![2]])
+      owners.splice(lo, end - lo, ...now)
+    }
+    out[i] = first
+  }
+  return out
+}
+
+/**
  * A capture for a regex group: the one place the translator makes one, so a name a capture
  * cannot have is refused here, with a code, whichever way the group is translated.
  */
@@ -421,11 +460,9 @@ function capture(group: { name: string; at: number }, item: Node): Node {
 }
 
 /** Once per node: a body inside nested lookarounds is stripped by each of them. */
-const stripped = new WeakMap<Node, Node>()
 function stripCaptures(n: Node): Node {
-  let out = stripped.get(n)
-  if (!out) stripped.set(n, (out = strip(n)))
-  return out
+  const meta = metaOf(n)
+  return (meta.stripped ??= strip(n))
 }
 function strip(n: Node): Node {
   switch (n.kind) {
