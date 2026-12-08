@@ -1,32 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0] - 2026-12-08
+
+The first release. Reviewed before the tag: `reviews/0.1.0-pre-release.md` (its blocker and
+every major fixed; the rest filed).
 
 ### Licence
 
 - Licence: Apache-2.0 for the code, CC0 1.0 for docs and other content, CC BY 4.0 for the logo
-  (`LICENSE`, `LICENSE-CONTENT`, `LICENSE-LOGOS`; practices/licensing.md). Licence: Apache-2.0
-  from this version; earlier versions remain MIT. (None reached npm; the repository was MIT
-  until this change, and code from before it stays available under MIT.)
-
-### Added
-
-- Look-behind: `ifPrecededBy(p)`, `ifNotPrecededBy(p)` (regex `(?<=p)`, `(?<!p)`) and
-  `wordBoundary()` (`\b`). `p` must always match the same number of characters: the check looks
-  back exactly that far, once, so its cost is set by the pattern and never by the text. That is
-  what keeps look-behind from being a new ReDoS surface: the builder, `fromJSON` and the
-  first-use check all refuse a look-behind whose length varies, saying what to write. Two new
-  node kinds, `precededBy` and `notPrecededBy`.
-- `fromRegex()` translates `\b`, `\B`, `^` with the `m` flag, and fixed-length lookbehind
-  (`(?<=^|,)` as one check per option). Over tjs-lang's source 84% of regexes now translate (from
-  70%), 64% of a large `node_modules` (from 53%), and none disagree with its regex
-  (`reports/from-regex-2026-12-05.md`). The refusal codes `word-boundary` and
-  `multiline-start` are gone.
-
-## [0.1.0] - 2026-11-03
-
-The first release. Reviewed before the tag: `reviews/0.1.0-pre-release.md` (its blocker and
-every major fixed; the rest filed).
+  (`LICENSE`, `LICENSE-CONTENT`, `LICENSE-LOGOS`; practices/licensing.md). The repository was
+  MIT before release, and code from before that change stays available under MIT.
 
 ### Added
 
@@ -39,8 +22,7 @@ every major fixed; the rest filed).
 - `fromRegex()`: a regex in, an equivalent pattern out, or a `RegexRefusal` with a coded reason,
   the place in the source, and what to write instead. It translates only where it can prove that
   possessive repetition and ordered choice give the regex's answer, and turns a lazy `C*?` before
-  the end of the regex into `until`. Over tjs-lang's source 67% of regexes translate and every one
-  agrees with its regex on generated inputs.
+  the end of the regex into `until`.
 - Every capture keeps its matched text as well as its value (`texts` on a match and a parse
   result). Replacement templates insert the text: `$3.50` → `'{amount} USD'` gives `3.50 USD`.
 - Two more captures that were silently lost are now errors that say what to write: a name
@@ -64,6 +46,18 @@ every major fixed; the rest filed).
   is a table's rows after its header line. For a search it is the usual use of a lookbehind:
   `pattern.startAfter('$').number()` finds numbers without their `$`; it stays linear.
 - A doc site (tosijs-ui) whose examples run live in the page.
+
+- Look-behind: `ifPrecededBy(p)`, `ifNotPrecededBy(p)` (regex `(?<=p)`, `(?<!p)`) and
+  `wordBoundary()` (`\b`). `p` must always match the same number of characters: the check looks
+  back exactly that far, once, so its cost is set by the pattern and never by the text. That is
+  what keeps look-behind from being a new ReDoS surface: the builder, `fromJSON` and the
+  first-use check all refuse a look-behind whose length varies, saying what to write. Two new
+  node kinds, `precededBy` and `notPrecededBy`.
+- `fromRegex()` translates `\b`, `\B`, `^` with the `m` flag, and fixed-length lookbehind
+  (`(?<=^|,)` as one check per option). Over tjs-lang's source 84% of regexes now translate (from
+  70%), 64% of a large `node_modules` (from 53%), and none disagree with its regex
+  (`reports/from-regex-2026-12-05.md`). The refusal codes `word-boundary` and
+  `multiline-start` are gone.
 
 ### Safety
 
