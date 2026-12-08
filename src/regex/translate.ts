@@ -331,6 +331,10 @@ class Translator {
       throw new RegexRefusal('lazy', rep.at, 'this lazy quantifier is followed by more than the end of the regex, so its stopping point can depend on a later retry', 'Say where it stops: .until(x) then x, at the end')
     if (rep.item.t !== 'set' || (rep.max !== null) || rep.min > 1)
       throw new RegexRefusal('lazy', rep.at, 'a lazy quantifier is read only on one character class (x*? or x+?)', 'Say where it stops: .until(x)')
+    // The same refusal a capture gets anywhere else in a lookahead: this path makes its capture
+    // itself, and used to make one that the pattern then refused when it was first used.
+    if (item.t === 'capture' && inLook)
+      throw new RegexRefusal('capture-in-lookahead', item.at, `group ${item.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
     const r = this.sequence(rest, k, inList, inLook)
     const c = this.set(rep.item)
     // The run also stops at a character that is not C, unless C is every character (`[^]`, or
@@ -378,7 +382,10 @@ class Translator {
         }
       }
     }
-    return { kind: 'oneOf', options }
+    // An option that can never match (`[]`) is no option: leaving it out changes nothing but the
+    // pattern's shape, and keeps a lookbehind of `(?:a|[])` one character wide.
+    const live = options.filter((o) => o !== NEVER)
+    return live.length === 0 ? NEVER : live.length === 1 ? live[0]! : { kind: 'oneOf', options: live }
   }
 
   repetition(n: Extract<RNode, { t: 'repeat' }>, after: Next, inList: boolean, inLook: boolean): Node {
