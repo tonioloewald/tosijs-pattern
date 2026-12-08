@@ -90,6 +90,22 @@ export type Node =
 
 export type Kind = Node['kind']
 
+/**
+ * What a pattern may hold, so that ONE step is a bounded amount of work whatever the pattern.
+ * The engine tests a delimiter at every position it scans, and looks each character up among
+ * `balanced`'s quote characters: without these limits a pattern could make a single counted
+ * step cost as much as it liked, and the step budget would bound nothing. The builder and
+ * `fromJSON` both refuse past them. Real delimiters are short (`"""`, `<!--`, `<![CDATA[`).
+ */
+export const LIMITS = {
+  /** A delimiter (a quote, an open, a close, an escape), in UTF-16 code units. */
+  delimiter: 32,
+  /** How many quote characters `balanced` may be told to skip over. */
+  quotes: 8,
+  /** A capture or column name, in characters. */
+  name: 100,
+} as const
+
 export const KINDS: readonly Kind[] = [
   'literal',
   'chars',
@@ -169,4 +185,46 @@ export function fixedWidth(node: Node): number | null {
     default:
       return null
   }
+}
+
+const capturingMemo = new WeakMap<Node, boolean>()
+/**
+ * Whether a match of `node` can carry captures: whether a `capture` is anywhere inside it.
+ * A repetition keeps a list of its items' captures only when this is true; otherwise its value
+ * is the text it matched and nothing is collected per item.
+ */
+export function capturing(node: Node): boolean {
+  let known = capturingMemo.get(node)
+  if (known !== undefined) return known
+  switch (node.kind) {
+    case 'capture':
+      known = true
+      break
+    case 'sequence':
+      known = node.items.some(capturing)
+      break
+    case 'oneOf':
+      known = node.options.some(capturing)
+      break
+    case 'repeat':
+    case 'followedBy':
+    case 'notFollowedBy':
+    case 'precededBy':
+    case 'notPrecededBy':
+    case 'describedAs':
+    case 'startAt':
+    case 'until':
+      known = capturing(node.item)
+      break
+    case 'separatedBy':
+      known = capturing(node.item) || capturing(node.separator)
+      break
+    case 'columns':
+      known = node.separator !== null && capturing(node.separator)
+      break
+    default:
+      known = false
+  }
+  capturingMemo.set(node, known)
+  return known
 }

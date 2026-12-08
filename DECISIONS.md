@@ -135,6 +135,18 @@ Every method returns a new frozen pattern; nodes are frozen all the way down.
 Every node visit and every character a loop consumes is one step. Exceeding the budget throws
 `PatternBudgetError`. The caller chooses the worst case; in tjs-lang's VM the steps will be fuel.
 
+## A step is a bounded amount of work (2026-12-08)
+
+The step budget bounds a call's cost only if no single step can be made expensive. So what a
+pattern holds is limited (`LIMITS` in `nodes.ts`: a delimiter 32 characters, 8 quote characters
+for `balanced`, a name 100), in the builder and in `fromJSON`; a scan charges each character as
+it reads it, never afterwards. Measured 2026-12-08 with the worst delimiters the limits allow:
+79 to 100 ns a step on Node 22 against 22 for a plain repetition, and 15 on Bun 1.4 (before the
+limits, a 100,000-character delimiter cost 100 µs a step on Node). A new node kind that
+tests pattern-supplied text against the input says what bounds that text. What a host engine
+does with the result is outside this: a captured text is a slice of the input and keeps it
+alive, as a regex capture does; a caller that must not hold the input copies what it keeps.
+
 ## Reviews live in `reviews/`, not `docs/`
 
 `docs/` is the doc site's build output, regenerated and served publicly.

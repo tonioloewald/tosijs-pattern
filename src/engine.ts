@@ -14,7 +14,7 @@
  * not discovered by them.
  */
 import type { Node } from './nodes'
-import { fixedWidth } from './nodes'
+import { capturing, fixedWidth } from './nodes'
 import { inRanges } from './chars'
 import { describe as describeNode } from './describe'
 
@@ -138,6 +138,14 @@ function hasText(ctx: Context, text: string, pos: number): boolean {
   return ctx.input.startsWith(text, pos)
 }
 
+/** A node's description, worked out once: a failure message must not cost the pattern's size each time. */
+const descriptions = new WeakMap<Node, string>()
+function described(node: Node): string {
+  let d = descriptions.get(node)
+  if (d === undefined) descriptions.set(node, (d = describeNode(node)))
+  return d
+}
+
 const isDigit = (c: number) => c >= 48 && c <= 57
 const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
@@ -199,8 +207,9 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         if (!h) return null
         if (i === 0) start = h.start
         at = h.end
-        caps = merge(caps, h.caps)
-        texts = merge(texts, h.texts ?? null) as Texts | null
+        // One object per visit, added to in place: a spread per item copied every earlier capture again.
+        if (h.caps) caps = caps ? Object.assign(caps, h.caps) : { ...h.caps }
+        if (h.texts) texts = texts ? Object.assign(texts, h.texts) : { ...h.texts }
         last = h
       }
       if (start === undefined) return { end: at, caps, texts, value: input.slice(pos, at) }
@@ -218,6 +227,9 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     case 'repeat': {
       let at = pos
       let count = 0
+      // Items are listed only when they can capture; otherwise the value is the text, and
+      // nothing is kept per item.
+      const collect = capturing(node.item)
       const items: unknown[] = []
       let hasCaps = false
       let lastCaps: Captures | null = null
@@ -229,7 +241,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         if (h.caps) hasCaps = true
         lastCaps = h.caps
         lastTexts = h.texts ?? null
-        items.push(h.caps ?? h.value)
+        if (collect) items.push(h.caps ?? h.value)
         if (h.end === at) {
           // A zero-width item would repeat forever; one empty match stands for the rest.
           if (count < node.min) count = node.min
@@ -482,7 +494,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
           texts[name] = row[name] = input.slice(from, at)
           if (!last) {
             const sep = match(node.separator!, ctx, at)
-            if (!sep) return fail(ctx, at, `${describeNode(node.separator!)} before ${node.names[i + 1]}`)
+            if (!sep) return fail(ctx, at, `${described(node.separator!)} before ${node.names[i + 1]}`)
             at = sep.end
           }
         }
@@ -554,27 +566,45 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     case 'number':
     case 'integer': {
       // JSON's grammar: -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+      // Each character is charged as it is read, so a long run of digits stops at the budget
+      // (charged after the scan, 5M digits were read under a budget of 1,000 steps).
       let at = pos
-      if (input[at] === '-') at++
+      if (input[at] === '-') {
+        step(ctx)
+        at++
+      }
       const intStart = at
-      if (input[at] === '0') at++
-      else while (at < input.length && isDigit(input.charCodeAt(at))) at++ // charged: step(ctx, at - pos) below
+      if (input[at] === '0') {
+        step(ctx)
+        at++
+      } else
+        while (at < input.length && isDigit(input.charCodeAt(at))) {
+          step(ctx)
+          at++
+        }
       if (at === intStart) return fail(ctx, pos, expectation(node))
       if (node.kind === 'number') {
         if (input[at] === '.' && isDigit(input.charCodeAt(at + 1))) {
+          step(ctx)
           at++
-          while (isDigit(input.charCodeAt(at))) at++ // charged: below
+          while (isDigit(input.charCodeAt(at))) {
+            step(ctx)
+            at++
+          }
         }
         if (input[at] === 'e' || input[at] === 'E') {
           let e = at + 1
           if (input[e] === '+' || input[e] === '-') e++
           if (isDigit(input.charCodeAt(e))) {
-            while (isDigit(input.charCodeAt(e))) e++ // charged: below
+            step(ctx, e - at) // the e and its sign, now that an exponent follows
+            while (isDigit(input.charCodeAt(e))) {
+              step(ctx)
+              e++
+            }
             at = e
           }
         }
       }
-      step(ctx, at - pos)
       const text = input.slice(pos, at)
       return { end: at, caps: null, value: Number(text) }
     }

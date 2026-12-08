@@ -163,7 +163,8 @@ where).
   that has not said what it means.
 - **A step budget.** Every call counts its work and stops at `maxSteps`
   (default 10 million) with a `PatternBudgetError`, so the worst case is the caller's choice:
-  `p.findAll(untrusted, { maxSteps: 100_000 })`.
+  `p.findAll(untrusted, { maxSteps: 100_000 })`. Pass `meter: { steps: 0 }` to
+  read what a call spent, however it ended.
 - **Not yet linear everywhere.** `find` and `findAll` try each start position in turn, so a
   pattern that scans ahead from wherever it starts (a leading `until`, or a leading repetition
   such as `letters()` before something that then fails) does work proportional to the SQUARE of

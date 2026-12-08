@@ -16,7 +16,7 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
-import { fixedWidth } from './nodes'
+import { fixedWidth, LIMITS } from './nodes'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
   context,
@@ -24,6 +24,7 @@ import {
   expectation,
   PatternBudgetError,
   type Captures,
+  type Context,
   type Texts,
 } from './engine'
 import { describe } from './describe'
@@ -37,6 +38,12 @@ export const DEFAULT_MAX_STEPS = 10_000_000
 export interface Options {
   /** Ceiling on engine work for this call; exceeding it throws `PatternBudgetError`. */
   maxSteps?: number
+  /**
+   * An object of yours that the call adds its steps to, however it ends (a budget error
+   * included). One meter across several calls gives their total: what a caller that bills for
+   * work (a metered VM) reads.
+   */
+  meter?: { steps: number }
 }
 
 /** One match found in a larger string. */
@@ -110,6 +117,17 @@ function count(n: unknown, where: string): number {
  * Start a chain from `pattern`, the empty pattern; start a nested one (an argument) the same
  * way: `pattern.optional(pattern.text('.').digits())`.
  */
+/** A delimiter is short, so testing it at a position is a bounded amount of work (`LIMITS`). */
+function delimiter(where: string, what: string, text: string): void {
+  if (typeof text !== 'string') throw new PatternError(`${where}: ${what} is a string`)
+  if (text.length > LIMITS.delimiter)
+    throw new PatternError(`${where}: ${what} is ${text.length} characters; a delimiter is at most ${LIMITS.delimiter}`)
+}
+function nameLength(where: string, name: string): void {
+  if (name.length > LIMITS.name)
+    throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters, and this one is ${name.length}`)
+}
+
 export class Pattern {
   /** The pieces in order: this pattern is their sequence. */
   readonly steps: readonly Node[]
@@ -348,6 +366,8 @@ export class Pattern {
   /** A span opened and closed by `quote`: `.quoted('"', { escape: '\\' })`. Its value is the inside. */
   quoted(quote: string, options: { escape?: string | 'double' } = {}): Pattern {
     if (!quote) throw new PatternError('quoted(): give it the quote character')
+    delimiter('quoted()', 'the quote', quote)
+    if (options.escape !== undefined && options.escape !== 'double') delimiter('quoted()', 'the escape', options.escape)
     return this.#add({ kind: 'quoted', quote, escape: options.escape ?? null })
   }
   /**
@@ -358,6 +378,11 @@ export class Pattern {
   balanced(open: string, close: string, options: { quotes?: string; escape?: string } = {}): Pattern {
     if (!open || !close) throw new PatternError('balanced(): give it both delimiters')
     if (open === close) throw new PatternError('balanced(): open and close are the same; use quoted() for that')
+    delimiter('balanced()', 'the opening delimiter', open)
+    delimiter('balanced()', 'the closing delimiter', close)
+    if (options.escape !== undefined) delimiter('balanced()', 'the escape', options.escape)
+    if (options.quotes !== undefined && (typeof options.quotes !== 'string' || options.quotes.length > LIMITS.quotes))
+      throw new PatternError(`balanced(): quotes is the quote characters to skip, at most ${LIMITS.quotes} of them`)
     return this.#add({
       kind: 'balanced',
       open,
@@ -410,6 +435,7 @@ export class Pattern {
       for (const n of names)
         if (typeof n !== 'string' || !isIdentifier(n))
           throw new PatternError(`${where}: a column name is an identifier (not __proto__), got ${JSON.stringify(n)}`)
+      for (const n of names) nameLength(where, n)
       if (new Set(names).size !== names.length) throw new PatternError(`${where}: a column name appears twice`)
       return [...names]
     }
@@ -463,6 +489,7 @@ export class Pattern {
   as(name: string): Pattern {
     if (typeof name !== 'string' || !isIdentifier(name))
       throw new PatternError(`as(): a name is an identifier (not __proto__), got ${JSON.stringify(name)}`)
+    nameLength('as()', name)
     const last = this.steps.at(-1)
     if (!last) throw new PatternError(`as('${name}'): there is nothing before it to name`)
     return new Pattern([...this.steps.slice(0, -1), { kind: 'capture', name, item: last }])
@@ -487,6 +514,13 @@ export class Pattern {
   parse(input: string, options: Options = {}): ParseResult {
     this.#check()
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
+    try {
+      return this.#parse(input, ctx)
+    } finally {
+      if (options.meter) options.meter.steps += ctx.steps
+    }
+  }
+  #parse(input: string, ctx: Context): ParseResult {
     const hit = match(this.node, ctx, 0)
     if (hit && hit.end === input.length)
       return {
@@ -529,7 +563,14 @@ export class Pattern {
   find(input: string, options: Options & { from?: number } = {}): Match | null {
     this.#check()
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
-    for (let at = options.from ?? 0; at <= input.length; at = nextStart(input, at)) {
+    try {
+      return this.#find(input, ctx, options.from ?? 0)
+    } finally {
+      if (options.meter) options.meter.steps += ctx.steps
+    }
+  }
+  #find(input: string, ctx: Context, from: number): Match | null {
+    for (let at = from; at <= input.length; at = nextStart(input, at)) {
       const hit = match(this.node, ctx, at)
       if (hit)
         return {
@@ -547,8 +588,15 @@ export class Pattern {
   /** Every non-overlapping match, left to right. */
   findAll(input: string, options: Options = {}): Match[] {
     this.#check()
-    const out: Match[] = []
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
+    try {
+      return this.#findAll(input, ctx)
+    } finally {
+      if (options.meter) options.meter.steps += ctx.steps
+    }
+  }
+  #findAll(input: string, ctx: Context): Match[] {
+    const out: Match[] = []
     for (let at = 0; at <= input.length; ) {
       const hit = match(this.node, ctx, at)
       if (!hit) {

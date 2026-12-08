@@ -6,7 +6,7 @@
  * or in the engine. What comes back is a `Pattern` built only from validated data.
  */
 import type { Node, Ranges } from './nodes'
-import { KINDS, fixedWidth } from './nodes'
+import { KINDS, LIMITS, fixedWidth } from './nodes'
 import { normalize, isIdentifier } from './chars'
 import { Pattern, PatternError } from './pattern'
 
@@ -35,6 +35,16 @@ function node(x: unknown, at: string, depth: number): Node {
     if (v === null && nullable) return null
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0)
       throw new PatternError(`${at}.${k}: expected a whole number ≥ 0`)
+    return v
+  }
+  // A delimiter is short, so testing it at a position is a bounded amount of work (LIMITS).
+  const short = (k: string, v: string) => {
+    if (v.length > LIMITS.delimiter)
+      throw new PatternError(`${at}.${k}: ${v.length} characters; a delimiter is at most ${LIMITS.delimiter}`)
+    return v
+  }
+  const named = (where: string, v: string) => {
+    if (v.length > LIMITS.name) throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters`)
     return v
   }
   const child = (k: string) => node(o[k], `${at}.${k}`, depth + 1)
@@ -101,31 +111,37 @@ function node(x: unknown, at: string, depth: number): Node {
       const name = str('name')!
       if (!isIdentifier(name))
         throw new PatternError(`${at}.name: not an identifier (or __proto__)`)
-      return { kind, name, item: child('item') }
+      return { kind, name: named(`${at}.name`, name), item: child('item') }
     }
     case 'describedAs':
       return { kind, label: str('label')!, item: child('item') }
     case 'quoted': {
       const quote = str('quote')!
       if (!quote) throw new PatternError(`${at}.quote: empty`)
+      short('quote', quote)
       const e = o.escape
       if (!(e === null || e === undefined || typeof e === 'string'))
         throw new PatternError(`${at}.escape: expected a string, 'double' or null`)
+      if (typeof e === 'string' && e !== 'double') short('escape', e)
       return { kind, quote, escape: (e as string | null | undefined) ?? null }
     }
     case 'balanced': {
-      const open = str('open')!
-      const close = str('close')!
+      const open = short('open', str('open')!)
+      const close = short('close', str('close')!)
       if (!open || !close || open === close)
         throw new PatternError(`${at}: open and close must be different, non-empty strings`)
       const e = o.escape
       if (!(e === null || e === undefined || typeof e === 'string'))
         throw new PatternError(`${at}.escape: expected a string or null`)
+      if (typeof e === 'string') short('escape', e)
+      const quotes = str('quotes', true) ?? ''
+      if (quotes.length > LIMITS.quotes)
+        throw new PatternError(`${at}.quotes: at most ${LIMITS.quotes} quote characters`)
       return {
         kind,
         open,
         close,
-        quotes: str('quotes', true) ?? '',
+        quotes,
         escape: (e as string | null | undefined) ?? null,
       }
     }
@@ -141,6 +157,7 @@ function node(x: unknown, at: string, depth: number): Node {
       const names = o.names
       if (!Array.isArray(names) || !names.length || !names.every((n) => typeof n === 'string' && isIdentifier(n)))
         throw new PatternError(`${at}.names: expected a list of identifiers`)
+      for (const n of names as string[]) named(`${at}.names`, n)
       if (new Set(names).size !== names.length) throw new PatternError(`${at}.names: a name appears twice`)
       const w = o.widths
       const hasWidths = Array.isArray(w)

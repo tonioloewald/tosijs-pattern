@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed (breaking, towards the budget meaning what it says)
+
+- **What a pattern may hold is bounded** (`LIMITS`, exported from the node types): a delimiter
+  (a quote, an opening or closing delimiter, an escape) is at most 32 characters, `balanced`
+  skips at most 8 quote characters, and a capture or column name is at most 100. The builder
+  and `fromJSON` refuse past them, `fromJSON` with the path. Real delimiters are short (`"""`,
+  `<!--`, `<![CDATA[`); a pattern that used a longer one is refused where it is built.
+
+### Fixed
+
+- A step is now a bounded amount of work. The engine tests a delimiter at every position it
+  scans and looks each character up among `balanced`'s quote characters, each for one step, so
+  a pattern could make one step cost as much as it liked and the step budget bounded nothing.
+  The limits above close that.
+- `number()` and `integer()` charge each character as they read it. They charged after the
+  scan, so a long run of digits was read whole whatever the budget.
+- A sequence no longer copies every earlier capture again for each item, a repetition whose
+  items cannot capture keeps nothing per item, and a failed row of `columns` no longer
+  describes its separator afresh each time.
+
+### Added
+
+- **`meter`**, an option on every operation: an object of yours (`{ steps: 0 }`) that the call
+  adds its steps to, however it ends, a budget error included. `parse` already reported its
+  steps; `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did not, so a
+  caller that bills for work could not.
+
 ## [0.1.0] - 2026-12-08
 
 The first release. Reviewed before the tag: `reviews/0.1.0-pre-release.md` (its blocker and
