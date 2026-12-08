@@ -2,47 +2,73 @@
 
 ## [Unreleased]
 
+A hardening release. 0.1.0 said a pattern could be accepted from someone you do not trust and
+run under a step budget. Two reviews found that the budget covered the engine's matching loop
+and nothing else: a pattern could make one step arbitrarily expensive, and reading a pattern,
+reporting a failure and building a replacement did work no step counted. This release makes the
+claim true and says exactly what it covers (DECISIONS.md, "What the budget covers").
+
 ### Changed (breaking, towards the budget meaning what it says)
 
-- **What a pattern may hold is bounded** (`LIMITS`, exported from the package). A delimiter (a
-  quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code units, `balanced`
-  skips at most 8 quote characters, and a capture or column name is at most 100.
-  - The builder and `fromJSON` refuse past them where the pattern is made, `fromJSON` with the
-    path. `fromRegex` refuses a longer group name with the code `capture-name`.
-  - Every pattern is also checked when it is FIRST USED, so one built from nodes directly
-    (`new Pattern(node)`) is refused there, and so is a name that is not an identifier.
-  - A pattern saved from 0.1.0 with a longer delimiter is refused by `fromJSON`. Match a longer
-    marker as text, which is charged by its length: `pattern.text(open)…until(close)`.
+- **What a pattern may hold is bounded** (`LIMITS`, exported from the package and frozen). A
+  delimiter (a quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code
+  units; `balanced` skips at most 8 quote characters; a capture or column name is at most 100; a
+  label read from JSON is at most 200; a pattern nests at most 200 deep. Match a longer marker as
+  text, which is charged by its length: `pattern.text(open)…until(close)`.
+- **Every pattern comes in by one door.** `new Pattern(node)` now reads and validates what it is
+  given exactly as `fromJSON` does, and is built from what the validator returns: a node of the
+  wrong shape, a field of the wrong type, a name that is not an identifier, or anything past a
+  limit is refused WHEN THE PATTERN IS MADE, with the path (it was checked in part, on first
+  use). The objects you pass are left alone (they were frozen in place). A pattern saved from
+  0.1.0 with a delimiter over 64 is refused by `fromJSON`.
+- **A replacement's output counts as steps**: one a character and one a piece. `replaceAll` and
+  `replaceFirst` can now end in `PatternBudgetError` when what they would build is larger than
+  the budget allows.
 - **Some step counts rise**, so a call that just fitted its budget can now exceed it:
   `number()` and `integer()` count one more step for an attempt that fails after a `-`, and a
   fixed-width `columns` row counts one more step a column.
-- A long literal in an error message is shown by its first 60 characters and its length.
+- **`fromRegex` reads at most 10,000 characters and 200 levels of groups**, and refuses past
+  them with the code `too-large`. A group name a capture cannot have (longer than 100, not ASCII,
+  or `__proto__`) is refused with the code `capture-name`; it used to build a pattern that
+  failed later, or was wrong.
+- A parse error's message names up to 12 of the things it expected and counts the rest
+  (`error.expected` still lists them all), and a long literal or label is shown by its start.
 
 ### Fixed
 
-- Three things a pattern supplies could make ONE counted step cost as much as the pattern
-  liked, so the step budget did not bound the work:
+- **A step is a bounded amount of work.** Each of these let a pattern make one counted step
+  cost as much as it liked:
   - a delimiter, which the engine tests at every position it scans, and `balanced`'s quote
-    characters, which it looks each character up in (the limits above);
-  - the columns of a fixed-width row, all visited for nothing when a line ends early (each
-    column is now a step);
-  - the message of a failed check, built again at every failure from the pattern's own text: a
-    long literal in a look-behind, a long label, a separator's description (each is now built
-    once per node).
-- `number()` and `integer()` charge each character as they read it. They charged after the
-  scan, so a long run of digits was read whole whatever the budget; the budget error now reports
-  the budget plus one.
-- Less work for the same results: a sequence no longer copies every earlier capture again for
-  each item, and a repetition whose items cannot capture keeps nothing per item.
+    characters, which it looks each character up in;
+  - the columns of a fixed-width row, all visited for nothing when a line ends early;
+  - the message of a failed check, built again at every failure from the pattern's own text (a
+    long literal in a look-behind, a long label, a separator's description);
+  - captures, copied again by every capture and every sequence above them.
+- **Reading a pattern is linear in what is given.** It was exponential for a look-behind over
+  nested choices (about 2 KB of JSON took hours in `fromJSON`) and for a sub-pattern used in two
+  places at each level (`p = pattern.oneOf(p, p)`), and quadratic in a sequence's captures. A
+  pattern that contains itself is refused.
+- **A node of the wrong type could switch the budget off.** A literal whose `text` was an object
+  with a `length` ran the step count backwards or stopped it counting.
+- `number()` and `integer()` charge each character as they read it. They charged after the scan,
+  so a long run of digits was read whole whatever the budget.
+- The builder had no depth limit: a pattern nested about 1,000 deep was a `RangeError` from the
+  engine.
+- `fromRegex` translated the inside of a look-behind with options twice at each level, searched
+  the whole source for every `\k`, and overflowed the stack on a very long group.
+- A `quoted` value is built from slices of the input, joined once (it was built a character at a
+  time).
 
 ### Added
 
 - **`meter`**, an option on every operation: an object of yours (`{ steps: 0 }`) that the call
   adds its steps to, however it ends, a budget error included. `parse` already reported its
   steps; `matches`, `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did
-  not, so a caller that bills for work could not. A meter the call could not add to (frozen, or
-  with no number in `steps`) is refused before the call runs.
-- `LIMITS`, the three numbers above, frozen.
+  not, so a caller that bills for work could not. A meter the call could not add to is refused
+  before the call runs.
+- `LIMITS`: the five numbers above.
+- `scripts/step-cost.mjs`: what a step costs, and what reading a pattern costs, on the hostile
+  shapes the reviews found, on Bun and on Node.
 
 ## [0.1.0] - 2026-12-08
 

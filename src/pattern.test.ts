@@ -2,7 +2,7 @@ import { describe as group, it, expect } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { pattern, fromJSON, PatternError, PatternBudgetError, type Pattern } from './index'
 import { WHITESPACE, inRanges } from './chars'
-import { KINDS, type Kind, type Node } from './nodes'
+import { KINDS, capturing, children, heightOf, type Kind, type Node } from './nodes'
 import { describe as describeNode } from './describe'
 import { match, context } from './engine'
 
@@ -663,6 +663,27 @@ group('every node kind is handled in all five places', () => {
       const back = run(p.toCode())
       for (const input of ['', 'a', 'aa,a', '"a"', '(a)', '-1.5', 'x\n'])
         expect([input, back.find(input)?.text]).toEqual([input, p.find(input)?.text])
+      // children() is how every check, the depth limit and capturing() reach what a node holds.
+      // A kind missing from it would hide its inside from all of them, so it is held to a plain
+      // walk of the node's fields.
+      const held = Object.values(node).flatMap((v) =>
+        Array.isArray(v) ? v.filter((x) => x && typeof x === 'object' && 'kind' in x) : v && typeof v === 'object' && 'kind' in v ? [v] : []
+      )
+      expect(children(node)).toEqual(held as Node[])
+      expect(heightOf(node)).toBe(held.length ? 1 + Math.max(...held.map((n) => heightOf(n as Node))) : 1)
+      // and a capture put where each held node is, is seen
+      const swap = (o: Node): Node =>
+        Object.fromEntries(
+          Object.entries(o).map(([k, v]) => [
+            k,
+            Array.isArray(v) && v.some((x) => x && typeof x === 'object' && 'kind' in x)
+              ? [...v.slice(0, -1), { kind: 'capture', name: 'c', item: v.at(-1) }]
+              : v && typeof v === 'object' && !Array.isArray(v) && 'kind' in v
+                ? { kind: 'capture', name: 'c', item: v }
+                : v,
+          ])
+        ) as Node
+      if (held.length) expect([kind, capturing(swap(node))]).toEqual([kind, true])
     })
 })
 
@@ -716,9 +737,8 @@ group('look-behind: a set distance back, so never a new ReDoS surface', () => {
   it('fromJSON refuses one too (untrusted JSON cannot get a scanning look-behind), with the path', () => {
     const bad = { kind: 'sequence', items: [{ kind: 'precededBy', item: { kind: 'repeat', item: { kind: 'anyChar' }, min: 0, max: null } }, { kind: 'literal', text: 'x' }] }
     expect(() => fromJSON(bad)).toThrow(/\$\.items\[0\]\.item: a look-behind must always match the same number of characters/)
-    // A pattern built from raw nodes is checked on first use.
-    const raw = new (pattern.constructor as new (n: Node) => Pattern)(bad as Node)
-    expect(() => raw.find('ax')).toThrow(/set distance/)
+    // A pattern built from raw nodes goes through the same door, when it is made.
+    expect(() => new (pattern.constructor as new (n: Node) => Pattern)(bad as Node)).toThrow(/set distance/)
   })
 
   it('a capture inside one is an error: it keeps nothing', () => {

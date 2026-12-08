@@ -9,7 +9,8 @@
  */
 import type { Ranges } from '../nodes'
 import { normalize, complement, union, WHITESPACE } from '../chars'
-import { PatternError } from '../pattern'
+import { PatternError } from '../error'
+import { LIMITS } from '../nodes'
 
 /** Why a regex was not translated. `code` is stable (the report counts by it); `message` explains. */
 export type RefusalCode =
@@ -23,6 +24,7 @@ export type RefusalCode =
   | 'capture-in-repetition'
   | 'capture-in-lookahead'
   | 'capture-name'
+  | 'too-large'
   | 'caseless-non-ascii'
   | 'unicode-property'
   | 'unsupported-flag'
@@ -75,7 +77,15 @@ export const LINE_TERMINATORS: Ranges = normalize([[10, 10], [13, 13], [0x2028, 
 const KELVIN = 0x212a
 const LONG_S = 0x17f
 
+/**
+ * The longest regex source the translator reads. Translating is a FRONT END: it runs before any
+ * pattern exists, so no step budget covers it, and it is kept linear and capped instead.
+ */
+export const MAX_REGEX_SOURCE = 10_000
+
 export function parseRegex(source: string, flagString: string): { ast: RNode; flags: Flags } {
+  if (source.length > MAX_REGEX_SOURCE)
+    throw new RegexRefusal('too-large', 0, `the regex is ${source.length} characters, and the translator reads at most ${MAX_REGEX_SOURCE}`, 'Split it, or write the pattern directly')
   for (const f of flagString) {
     if (f === 'y')
       throw new RegexRefusal('unsupported-flag', 0, 'the y (sticky) flag matches only at lastIndex', 'Use .find(input, { from }) and check the match starts there')
@@ -100,6 +110,12 @@ export function parseRegex(source: string, flagString: string): { ast: RNode; fl
 class Parser {
   pos = 0
   groups = 0
+  depth = 0
+  /** Whether the source has a named group, which decides what `\\k` means: worked out once. */
+  #named: boolean | undefined
+  get named(): boolean {
+    return (this.#named ??= this.src.includes('(?<'))
+  }
   constructor(
     readonly src: string,
     readonly flags: Flags
@@ -140,7 +156,7 @@ class Parser {
     const items: RNode[] = []
     while (this.pos < this.src.length && this.peek() !== '|' && this.peek() !== ')') {
       const term = this.quantified()
-      if (term.t === 'seq') items.push(...term.items)
+      if (term.t === 'seq') for (const item of term.items) items.push(item) // not a spread: a long group would overflow the stack
       else if (term.t !== 'empty') items.push(term)
     }
     return items.length === 0 ? { t: 'empty', at } : items.length === 1 ? items[0]! : { t: 'seq', items, at }
@@ -253,6 +269,17 @@ class Parser {
 
   group(): RNode {
     const at = this.pos
+    // The parser, the translator and the engine each recurse once a level.
+    if (++this.depth > LIMITS.depth)
+      throw new RegexRefusal('too-large', at, `groups nest deeper than ${LIMITS.depth}`, 'Flatten it, or write the pattern directly')
+    try {
+      return this.groupBody(at)
+    } finally {
+      this.depth--
+    }
+  }
+
+  groupBody(at: number): RNode {
     this.pos++ // (
     let node: RNode
     if (this.eat('?:')) node = this.alternation()
@@ -340,7 +367,7 @@ class Parser {
     }
     if (c >= '1' && c <= '9')
       throw new RegexRefusal('backreference', at, `\\${c} is a backreference (memory of an earlier match), which a pattern does not have`, 'Capture both and compare them in code')
-    if (c === 'k' && (this.flags.u || this.src.includes('(?<')))
+    if (c === 'k' && (this.flags.u || this.named))
       throw new RegexRefusal('backreference', at, '\\k<…> is a backreference (memory of an earlier match), which a pattern does not have', 'Capture both and compare them in code')
     const cp = this.characterEscape()
     return this.literal(cp, at)

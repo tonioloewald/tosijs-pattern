@@ -26,8 +26,9 @@
  */
 import type { Node, Ranges } from '../nodes'
 import { complement, intersect, union, sameRanges, rangeString } from '../chars'
-import { Pattern, NOUNS, WORD_BOUNDARY } from '../pattern'
-import { fixedWidth, LIMITS } from '../nodes'
+import { NOUNS, WORD_BOUNDARY, trustedPattern, type Pattern } from '../pattern'
+import { isIdentifier } from '../chars'
+import { counted, fixedWidth, heightOf, LIMITS } from '../nodes'
 import { parseRegex, RegexRefusal, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -38,7 +39,12 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   const flagString = typeof regex === 'string' ? flags : regex.flags
   const { ast } = parseRegex(source, flagString)
   const node = new Translator(source).translate(ast, ACCEPT, false)
-  return new Pattern(node)
+  // One regex group can become several levels of pattern, so the depth of what was made is
+  // checked here: the translator's refusals are coded, never a plain error from further in.
+  const depth = heightOf(node) - 1
+  if (depth > LIMITS.depth)
+    throw new RegexRefusal('too-large', 0, `this regex becomes a pattern nested ${depth} deep, and a pattern nests at most ${LIMITS.depth}`, 'Flatten it, or write the pattern directly')
+  return trustedPattern(node)
 }
 
 /**
@@ -166,7 +172,27 @@ class Translator {
   constructor(readonly source: string) {}
 
   /** `n`, then something that can start as `k` says. `inList`: inside a repetition. */
+  /**
+   * Translations with nothing after them (a lookaround's body and its options), by regex node.
+   * A lookbehind of several options translates the whole, then each option: without this each
+   * level of nesting translated its inside twice, and a regex of 150 characters took seconds.
+   */
+  readonly #translated = new Map<RNode, Map<number, Node>>()
+
   translate(n: RNode, k: Next, inList: boolean, inLook = false): Node {
+    if (k !== ACCEPT) return this.translateNode(n, k, inList, inLook)
+    const key = (inList ? 1 : 0) + (inLook ? 2 : 0)
+    let known = this.#translated.get(n)
+    const before = known?.get(key)
+    if (before) return before
+    const node = this.translateNode(n, k, inList, inLook)
+    if (!known) this.#translated.set(n, (known = new Map()))
+    known.set(key, node)
+    return node
+  }
+
+  translateNode(n: RNode, k: Next, inList: boolean, inLook = false): Node {
+    counted.translated++
     switch (n.t) {
       case 'empty':
         return EMPTY
@@ -215,6 +241,8 @@ class Translator {
           throw new RegexRefusal('capture-in-repetition', n.at, `group ${n.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
         if (n.name.length > LIMITS.name)
           throw new RegexRefusal('capture-name', n.at, `the group's name is ${n.name.length} characters, and a capture's name is at most ${LIMITS.name}`, 'Give the group a shorter name')
+        if (!isIdentifier(n.name))
+          throw new RegexRefusal('capture-name', n.at, `the group's name ${JSON.stringify(n.name)} is not one a capture can have (ASCII letters, digits, _ and $; never __proto__)`, 'Rename the group')
         return { kind: 'capture', name: n.name, item: this.translate(n.item, k, inList, inLook) }
       }
       case 'alt':
@@ -384,7 +412,14 @@ const canJoin = (a: Literal, b: Literal) =>
   !!a.caseless === !!b.caseless || (a.caseless ? uncased(b.text) : uncased(a.text))
 
 /** The same node without captures: for zero-width checks, which record nothing. */
+/** Once per node: a body inside nested lookarounds is stripped by each of them. */
+const stripped = new WeakMap<Node, Node>()
 function stripCaptures(n: Node): Node {
+  let out = stripped.get(n)
+  if (!out) stripped.set(n, (out = strip(n)))
+  return out
+}
+function strip(n: Node): Node {
   switch (n.kind) {
     case 'capture':
       return stripCaptures(n.item)

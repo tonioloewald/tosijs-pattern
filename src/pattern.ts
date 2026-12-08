@@ -16,13 +16,16 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
-import { fixedWidth, LIMITS } from './nodes'
+import { children, counted, fixedWidth, heightOf, LIMITS } from './nodes'
+import { admit, adopt, isAdmitted } from './admit'
+import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
   context,
   match,
   expectation,
   PatternBudgetError,
+  charge,
   type Captures,
   type Context,
   type Texts,
@@ -31,6 +34,9 @@ import { describe } from './describe'
 import { toCode } from './code'
 
 export type Piece = Pattern | string
+
+/** How many expectations a parse error's message lists before it says how many more there are. */
+const SHOWN_EXPECTATIONS = 12
 
 /** Default ceiling on engine steps per operation. Generous; set `maxSteps` to taste. */
 export const DEFAULT_MAX_STEPS = 10_000_000
@@ -74,14 +80,10 @@ export type ParseResult =
   /** A failed parse still has (empty) `captures`, so `p.parse(s).captures.x` reads safely. */
   | { ok: false; error: ParseError; captures: Captures; texts: Texts; value: undefined; steps: number }
 
-export class PatternError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'PatternError'
-  }
-}
+export { PatternError, PatternBudgetError }
 
-export { PatternBudgetError }
+/** Set only while this package builds a pattern from nodes of its own making (`trustedPattern`). */
+let trusting = false
 
 const isPattern = (x: unknown): x is Pattern => x instanceof Pattern
 
@@ -157,12 +159,22 @@ export class Pattern {
   readonly steps: readonly Node[]
   readonly #node: Node | null
   #checked = false
+  #refusal: PatternError | null = null
 
+  /**
+   * A pattern from nodes. Nodes this library made are taken as they are; anything else is read
+   * and validated by the same door `fromJSON` uses (`admit`), and the pattern is built from what
+   * that returns, never from the objects given. So a node of the wrong shape is refused here.
+   */
   constructor(steps: Node | readonly Node[]) {
-    const list = Array.isArray(steps) ? [...steps] : [steps as Node]
-    this.steps = freezeNode(list)
+    const given: Node[] = Array.isArray(steps) ? [...steps] : [steps as Node]
+    const list = trusting ? given.map(adopt) : given.map((n) => (isAdmitted(n) ? n : admit(n)))
+    this.steps = Object.freeze(list)
     this.#node =
-      list.length === 0 ? null : list.length === 1 ? list[0]! : freezeNode({ kind: 'sequence', items: list })
+      list.length === 0 ? null : list.length === 1 ? list[0]! : adopt({ kind: 'sequence', items: list })
+    // The engine and every check recurse once a level, so depth is bounded for every pattern.
+    if (this.#node && heightOf(this.#node) > LIMITS.depth + 1)
+      throw new PatternError(`a pattern nests at most ${LIMITS.depth} deep, and this one is ${heightOf(this.#node) - 1}`)
     Object.freeze(this)
   }
 
@@ -178,7 +190,7 @@ export class Pattern {
   // ── Building: each method adds one piece after the ones so far ────────────────────────────
 
   #add(node: Node): Pattern {
-    return new Pattern([...this.steps, node])
+    return trustedPattern([...this.steps, node])
   }
 
   #nouns(name: NounName, where: string, min?: number, max?: number): Pattern {
@@ -515,12 +527,12 @@ export class Pattern {
     nameLength('as()', name)
     const last = this.steps.at(-1)
     if (!last) throw new PatternError(`as('${name}'): there is nothing before it to name`)
-    return new Pattern([...this.steps.slice(0, -1), { kind: 'capture', name, item: last }])
+    return trustedPattern([...this.steps.slice(0, -1), { kind: 'capture', name, item: last }])
   }
   /** Names this WHOLE pattern for people: messages say `expected an identifier`, not its insides. */
   describedAs(label: string): Pattern {
     if (typeof label !== 'string' || !label) throw new PatternError('describedAs(): give it a label')
-    return new Pattern({ kind: 'describedAs', label, item: this.node })
+    return trustedPattern({ kind: 'describedAs', label, item: this.node })
   }
 
   // ── Using ─────────────────────────────────────────────────────────────────────────────────
@@ -559,14 +571,24 @@ export class Pattern {
       ctx.expected = new Set(['the end of the input'])
     }
     const at = Math.max(ctx.farthest, 0)
-    const before = input.slice(0, at)
-    const line = before.split('\n').length
-    const column = at - before.lastIndexOf('\n')
+    // Counted in place: no copy of the text before, and no list of its lines.
+    let line = 1
+    let lineStart = -1
+    for (let i = input.indexOf('\n'); i !== -1 && i < at; i = input.indexOf('\n', i + 1)) {
+      line++
+      lineStart = i
+    }
+    const column = at - lineStart
     const expected = [...ctx.expected]
+    // The message names a few; `expected` has them all.
+    const few = expected.length > SHOWN_EXPECTATIONS ? expected.slice(0, SHOWN_EXPECTATIONS) : expected
+    const more = expected.length - few.length
     const shown =
-      expected.length > 1
-        ? `one of ${expected.slice(0, -1).join(', ')} or ${expected.at(-1)}`
-        : (expected[0] ?? 'something else')
+      more > 0
+        ? `one of ${few.join(', ')}, or ${more} more`
+        : few.length > 1
+          ? `one of ${few.slice(0, -1).join(', ')} or ${few.at(-1)}`
+          : (few[0] ?? 'something else')
     return {
       ok: false,
       captures: {},
@@ -656,19 +678,30 @@ export class Pattern {
   replaceAll(
     input: string,
     replacement: string | ((m: Match) => string),
-    options?: Options
+    options: Options = {}
   ): string {
-    return this.#replace(input, this.findAll(input, options), replacement)
+    return this.#replacing(input, replacement, options, false)
   }
 
   /** Replace the first match only. */
   replaceFirst(
     input: string,
     replacement: string | ((m: Match) => string),
-    options?: Options
+    options: Options = {}
   ): string {
-    const m = this.find(input, options)
-    return this.#replace(input, m ? [m] : [], replacement)
+    return this.#replacing(input, replacement, options, true)
+  }
+
+  #replacing(input: string, replacement: string | ((m: Match) => string), options: Options, first: boolean): string {
+    this.#check()
+    checkMeter(options)
+    const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
+    try {
+      const one = first ? this.#find(input, ctx, 0) : null
+      return replace(input, first ? (one ? [one] : []) : this.#findAll(input, ctx), replacement, ctx)
+    } finally {
+      if (options.meter) options.meter.steps += ctx.steps
+    }
   }
 
   /** The pieces of the string between matches. */
@@ -703,31 +736,20 @@ export class Pattern {
     return `Pattern(${this.describe()})`
   }
 
-  #replace(
-    input: string,
-    matches: Match[],
-    replacement: string | ((m: Match) => string)
-  ): string {
-    let out = ''
-    let last = 0
-    for (const m of matches) {
-      out += input.slice(last, m.start)
-      out +=
-        typeof replacement === 'function'
-          ? replacement(m)
-          : fillTemplate(replacement, m)
-      last = m.end
-    }
-    return out + input.slice(last)
-  }
-
   /** Checks a whole pattern once, on first use (see `checkCaptures`). */
   #check(): void {
     if (this.#checked) return
-    checkCaptures(this.node, false, null)
-    checkSkips(this.node)
-    checkLookBehinds(this.node)
-    checkLimits(this.node)
+    // A refused pattern is refused the same way each time, without checking it again.
+    if (this.#refusal) throw this.#refusal
+    try {
+      checkCaptures(this.node, false, null)
+      checkSkips(this.node)
+      checkLookBehinds(this.node)
+      checkLimits(this.node)
+    } catch (e) {
+      if (e instanceof PatternError) this.#refusal = e
+      throw e
+    }
     this.#checked = true
   }
 }
@@ -744,28 +766,71 @@ function freezeNode<T>(x: T): T {
   return x
 }
 
-function fillTemplate(template: string, m: Match): string {
-  let out = ''
+/** A replacement template, read once: text, and the names of captures to insert. */
+type TemplatePart = string | { name: string }
+function templateParts(template: string): TemplatePart[] {
+  const parts: TemplatePart[] = []
+  let text = ''
   for (let i = 0; i < template.length; i++) {
     const c = template[i]!
     if ((c === '{' || c === '}') && template[i + 1] === c) {
-      out += c
+      text += c
       i++
     } else if (c === '{') {
       const close = template.indexOf('}', i)
-      if (close < 0) throw new PatternError(`replacement: unclosed { in ${JSON.stringify(template)}`)
-      const name = template.slice(i + 1, close)
-      if (!Object.hasOwn(m.texts, name))
-        throw new PatternError(
-          `replacement names {${name}}, but the pattern captures ${
-            Object.keys(m.captures).map((k) => `{${k}}`).join(', ') || 'nothing'
-          }`
-        )
-      out += m.texts[name]
+      if (close < 0) throw new PatternError(`replacement: unclosed { in ${JSON.stringify(template.length > 60 ? `${template.slice(0, 60)}…` : template)}`)
+      if (text) parts.push(text)
+      text = ''
+      parts.push({ name: template.slice(i + 1, close) })
       i = close
-    } else out += c
+    } else text += c
   }
-  return out
+  if (text) parts.push(text)
+  return parts
+}
+
+/**
+ * The input with each match replaced. What a replacement ADDS is work too, so it is charged: a
+ * step a character (and one a piece). A long template times many matches, or a long capture
+ * inserted many times, then meets the budget like any other work.
+ */
+function replace(input: string, matches: Match[], replacement: string | ((m: Match) => string), ctx: Context): string {
+  const out: string[] = []
+  let parts: TemplatePart[] | null = null
+  let last = 0
+  for (const m of matches) {
+    out.push(input.slice(last, m.start))
+    if (typeof replacement === 'function') {
+      const text = String(replacement(m))
+      charge(ctx, 1 + text.length)
+      out.push(text)
+    } else {
+      // Read on the first match, as before: a template is not looked at when nothing matched.
+      if (!parts) {
+        charge(ctx, replacement.length)
+        parts = templateParts(replacement)
+      }
+      for (const part of parts) {
+        if (typeof part === 'string') {
+          charge(ctx, 1 + part.length)
+          out.push(part)
+          continue
+        }
+        if (!Object.hasOwn(m.texts, part.name))
+          throw new PatternError(
+            `replacement names {${part.name}}, but the pattern captures ${
+              Object.keys(m.captures).map((k) => `{${k}}`).join(', ') || 'nothing'
+            }`
+          )
+        const text = m.texts[part.name]!
+        charge(ctx, 1 + text.length)
+        out.push(text)
+      }
+    }
+    last = m.end
+  }
+  out.push(input.slice(last))
+  return out.join('')
 }
 
 /**
@@ -782,8 +847,23 @@ function fillTemplate(template: string, m: Match): string {
  *
  * Returns the names this node records in the current scope.
  */
-function checkCaptures(node: Node, inList: boolean, check: string | null): Set<string> {
-  const none = new Set<string>()
+function checkCaptures(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
+  // Once per node in each context, so a sub-pattern used in many places is checked once.
+  const key = `${inList ? 1 : 0}${check ?? ''}`
+  let known = captureChecks.get(node)
+  const before = known?.get(key)
+  if (before) return before
+  const names = capturesIn(node, inList, check)
+  if (!known) captureChecks.set(node, (known = new Map()))
+  known.set(key, names)
+  return names
+}
+const captureChecks = new WeakMap<Node, Map<string, ReadonlySet<string>>>()
+const NO_NAMES: ReadonlySet<string> = new Set<string>()
+
+function capturesIn(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
+  counted.checkVisits++
+  const none = NO_NAMES
   switch (node.kind) {
     case 'capture': {
       if (check)
@@ -795,7 +875,7 @@ function checkCaptures(node: Node, inList: boolean, check: string | null): Set<s
           `.as('${node.name}') is inside a repetition or list, so each item gets one: capture the repetition to collect them, e.g. pattern.oneOrMore(…).as('${node.name}s')`
         )
       const item = node.item
-      let names: Set<string>
+      let names: ReadonlySet<string>
       // A repetition or list directly under a capture COLLECTS its items' captures (one entry
       // per item), so captures inside it are wanted, not lost, and each item is its own scope.
       if (item.kind === 'repeat' && item.max !== 1) {
@@ -836,10 +916,15 @@ function checkCaptures(node: Node, inList: boolean, check: string | null): Set<s
       checkCaptures(node.item, inList, `${node.after ? 'startAfter' : 'startAt'}()'s target, which is skipped`)
       return none
     case 'sequence': {
-      let names = none
+      // One set for the whole sequence (a copy per name made this quadratic in the names).
+      let names: Set<string> | null = null
       for (const item of node.items)
-        for (const name of checkCaptures(item, inList, check)) names = addName(names, name)
-      return names
+        for (const name of checkCaptures(item, inList, check)) {
+          counted.captureNames++
+          if (names?.has(name)) throw twice(name)
+          ;(names ??= new Set()).add(name)
+        }
+      return names ?? none
     }
     case 'oneOf': {
       const names = new Set<string>()
@@ -865,6 +950,9 @@ function checkCaptures(node: Node, inList: boolean, check: string | null): Set<s
  */
 function checkSkips(node: Node): void {
   const visit = (n: Node, first: boolean) => {
+    const seen = first ? skipsSeenFirst : skipsSeenLater
+    if (seen.has(n)) return
+    counted.checkVisits++
     if (n.kind === 'startAt' && !first)
       throw new PatternError(
         `${n.after ? 'startAfter' : 'startAt'}() is only a pattern's first step: it says where the whole match begins`
@@ -872,23 +960,24 @@ function checkSkips(node: Node): void {
     if (n.kind === 'sequence') n.items.forEach((x, i) => visit(x, first && i === 0))
     // A label or a capture around the whole pattern does not move where it begins.
     else if (n.kind === 'describedAs' || n.kind === 'capture') visit(n.item, first)
-    else if (n.kind === 'columns') n.separator && visit(n.separator, false)
-    else
-      for (const v of Object.values(n))
-        if (v && typeof v === 'object' && 'kind' in (v as object)) visit(v as Node, false)
-        else if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && visit(x as Node, false))
+    else for (const child of children(n)) visit(child, false)
+    seen.add(n)
   }
   visit(node, true)
 }
+const skipsSeenFirst = new WeakSet<Node>()
+const skipsSeenLater = new WeakSet<Node>()
 
 /** A pattern built from nodes directly (`new Pattern(node)`) gets the builder's look-behind check too. */
 function checkLookBehinds(node: Node): void {
+  if (lookBehindsSeen.has(node)) return
+  counted.checkVisits++
   if ((node.kind === 'precededBy' || node.kind === 'notPrecededBy') && fixedWidth(node.item) === null)
     throw new PatternError(lookBehindMessage(node.kind === 'precededBy' ? 'ifPrecededBy()' : 'ifNotPrecededBy()', node.item))
-  for (const v of Object.values(node))
-    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLookBehinds(x as Node))
-    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLookBehinds(v as Node)
+  for (const child of children(node)) checkLookBehinds(child)
+  lookBehindsSeen.add(node)
 }
+const lookBehindsSeen = new WeakSet<Node>()
 
 /**
  * `LIMITS` again, and the rule for names, for every node of a pattern on its first use. The
@@ -898,6 +987,8 @@ function checkLookBehinds(node: Node): void {
  * plain objects by it.
  */
 function checkLimits(node: Node): void {
+  if (limitsSeen.has(node)) return
+  counted.checkVisits++
   const named = (what: string, name: unknown) => {
     if (typeof name !== 'string' || !isIdentifier(name))
       throw new PatternError(`${what}: a name is an identifier (not __proto__), got ${JSON.stringify(name)}`)
@@ -921,10 +1012,10 @@ function checkLimits(node: Node): void {
       for (const n of node.names) named('a column', n)
       break
   }
-  for (const v of Object.values(node))
-    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && 'kind' in x && checkLimits(x as Node))
-    else if (v && typeof v === 'object' && 'kind' in (v as object)) checkLimits(v as Node)
+  for (const child of children(node)) checkLimits(child)
+  limitsSeen.add(node)
 }
+const limitsSeen = new WeakSet<Node>()
 
 function lookBehind(previous: Piece, where: string): Node {
   const item = toNode(previous, where)
@@ -935,11 +1026,14 @@ function lookBehind(previous: Piece, where: string): Node {
 const lookBehindMessage = (where: string, item: Node) =>
   `${where}: it looks back a set distance, so its pattern must always match the same number of characters, and ${describe(item)} varies. Give the count (pattern.digits(3), not pattern.digits()), or, for a search, begin with pattern.startAfter(…)`
 
-function addName(names: Set<string>, name: string): Set<string> {
-  if (names.has(name))
-    throw new PatternError(
-      `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`
-    )
+const twice = (name: string) =>
+  new PatternError(
+    `.as('${name}') appears twice where both would be recorded, so the second would overwrite the first: give them different names (or, if only one can match, put them in .oneOf(…))`
+  )
+
+function addName(names: ReadonlySet<string>, name: string): ReadonlySet<string> {
+  if (names.has(name)) throw twice(name)
+  counted.captureNames += names.size + 1 // a copy: bounded by the depth limit, never per name of a sequence
   return new Set(names).add(name)
 }
 
@@ -1028,6 +1122,20 @@ export const REST_OF_LINE: Node = freezeNode({
  * The empty pattern: where every chain starts. `pattern.digits(3)` is three digits; nest a
  * chain the same way, `pattern.optional(pattern.text('.').digits())`.
  */
-export const pattern = new Pattern([])
+/**
+ * A pattern from nodes THIS PACKAGE made (the builder, `fromJSON` after `admit`, the regex
+ * translator): frozen and recorded, not re-read. Not exported from the package.
+ */
+export function trustedPattern(steps: Node | readonly Node[]): Pattern {
+  const before = trusting
+  trusting = true
+  try {
+    return new Pattern(steps)
+  } finally {
+    trusting = before
+  }
+}
+
+export const pattern = trustedPattern([])
 
 export { expectation }

@@ -52,8 +52,9 @@ describe('what a pattern holds is bounded, so a step is', () => {
     expect(pattern.balanced('(', ')', { quotes: '"\'`' }).parse('(a ")" b)').ok).toBe(true)
   })
 
-  // The builder and fromJSON are not the only way in: a pattern can be made from nodes.
-  test('a pattern built from nodes directly is held to the limits when it is first used', () => {
+  // The builder and fromJSON are not the only way in: a pattern can be made from nodes. It goes
+  // through the same door as JSON, when it is made.
+  test('a pattern built from nodes directly is held to the limits', () => {
     const nodes: Node[] = [
       { kind: 'quoted', quote: long, escape: null },
       { kind: 'quoted', quote: '"', escape: long },
@@ -66,11 +67,15 @@ describe('what a pattern holds is bounded, so a step is', () => {
       // and anywhere inside one
       { kind: 'repeat', item: { kind: 'oneOf', options: [{ kind: 'anyChar' }, { kind: 'quoted', quote: long, escape: null }] }, min: 0, max: null },
     ]
-    for (const node of nodes) {
-      const p = new Pattern(node)
-      for (const use of [() => p.parse('x'), () => p.find('x'), () => p.findAll('x'), () => p.matches('x'), () => p.split('x')])
-        expect(use).toThrow(PatternError)
-    }
+    for (const node of nodes) expect(() => new Pattern(node)).toThrow(PatternError)
+    // one of the library's own nodes is taken as it is, and a valid foreign one is copied
+    const own = pattern.digits().as('n')
+    expect(new Pattern(own.node).node).toBe(own.node)
+    const foreign = { kind: 'capture', name: 'n', item: { kind: 'anyChar' } } as Node
+    const made = new Pattern(foreign)
+    expect(made.node).not.toBe(foreign)
+    expect(made.node).toEqual(foreign)
+    expect(Object.isFrozen(foreign)).toBe(false) // the caller's object is left alone
   })
 
   test('a capture or column name is bounded', () => {
@@ -154,7 +159,7 @@ describe('the caller can read what was spent', () => {
 
 describe('the limits are what the docs say, and cannot be moved', () => {
   test('the numbers', () => {
-    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100 })
+    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100, label: 200, depth: 200 })
     expect(Object.isFrozen(LIMITS)).toBe(true)
   })
   test('exactly at each limit is accepted, by the builder and by fromJSON', () => {
@@ -189,16 +194,17 @@ describe('the limits are what the docs say, and cannot be moved', () => {
   })
   test('a name is an identifier for a pattern built from nodes too (the engine keys objects by it)', () => {
     const row: Node = { kind: 'columns', names: ['isAdmin', 'b'], widths: [1, 1], separator: null }
-    const hostile = new Pattern({
-      kind: 'sequence',
-      items: [
-        { kind: 'capture', name: 'a', item: { kind: 'anyChar' } },
-        { kind: 'capture', name: '__proto__', item: row },
-      ],
-    })
-    expect(() => hostile.parse('xyz')).toThrow(PatternError)
-    expect(() => new Pattern({ kind: 'capture', name: 'not a name', item: { kind: 'anyChar' } }).find('x')).toThrow(PatternError)
-    expect(() => new Pattern({ kind: 'columns', names: ['__proto__'], widths: [1], separator: null }).find('x')).toThrow(PatternError)
+    const hostile = (): Pattern =>
+      new Pattern({
+        kind: 'sequence',
+        items: [
+          { kind: 'capture', name: 'a', item: { kind: 'anyChar' } },
+          { kind: 'capture', name: '__proto__', item: row },
+        ],
+      })
+    expect(hostile).toThrow(PatternError)
+    expect(() => new Pattern({ kind: 'capture', name: 'not a name', item: { kind: 'anyChar' } })).toThrow(PatternError)
+    expect(() => new Pattern({ kind: 'columns', names: ['__proto__'], widths: [1], separator: null })).toThrow(PatternError)
   })
   test('a regex whose group name is too long is refused by the translator, with a code', () => {
     const source = `(?<${'n'.repeat(LIMITS.name + 1)}>\\d+)`
@@ -234,7 +240,7 @@ describe('every column and every failure is paid for', () => {
     const long = 'z'.repeat(50_000)
     const cases: [string, Pattern, string][] = [
       ['look-behind of a long literal', fromJSON({ kind: 'sequence', items: [{ kind: 'precededBy', item: { kind: 'literal', text: long } }, { kind: 'literal', text: 'q' }] }), 'a'.repeat(2_000)],
-      ['negative look-ahead of a long label', fromJSON({ kind: 'sequence', items: [{ kind: 'notFollowedBy', item: { kind: 'chars', ranges: [[97, 97]], label: long } }, { kind: 'literal', text: 'q' }] }), 'a'.repeat(2_000)],
+      ['negative look-ahead of a long label', pattern.ifNotFollowedBy(pattern.charIn('a' + 'q'.repeat(50_000))).text('z'), 'a'.repeat(2_000)],
       ['a missing separator', pattern.columns(['a', 'b'], { separatedBy: pattern.text('|').oneOf(...Array.from({ length: 200 }, (_, i) => `k${i}`)) }), 'x\n'.repeat(2_000)],
       ['an unclosed quote', pattern.quoted('"'), '"abc'],
     ]

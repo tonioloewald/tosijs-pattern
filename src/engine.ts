@@ -76,6 +76,8 @@ const step = (ctx: Context, n = 1) => {
   ctx.steps += n
   if (ctx.steps > ctx.maxSteps) throw new PatternBudgetError(ctx.steps)
 }
+/** Count work done outside the engine against the same budget (a replacement's output). */
+export const charge = step
 
 function fail(ctx: Context, at: number, what: string): null {
   if (ctx.quiet) return null
@@ -101,18 +103,19 @@ function said(node: Node, key: string | number, build: () => string): string {
   let s = m.get(key)
   if (s === undefined) {
     built.messages++
-    m.set(key, (s = build()))
+    s = build()
+    // Bounded, whatever it names: a message is for a person, and the engine keys a set by it.
+    if (s.length > MESSAGE_MAX) s = `${s.slice(0, MESSAGE_MAX)}…`
+    m.set(key, s)
   }
   return s
 }
+const MESSAGE_MAX = 300
 /** What `node` expects, in words: `expectation`, built once. */
 const wants = (node: Node): string => said(node, '', () => expectation(node))
 
 /** A long literal is shown by its start: a message is for a person, not a copy of the pattern. */
 const SHOWN = 60
-
-const merge = (a: Captures | null, b: Captures | null): Captures | null =>
-  !a ? b : !b ? a : { ...a, ...b }
 
 /** The code point at `pos` and how many UTF-16 units it takes. */
 function charAt(input: string, pos: number): [number, number] | null {
@@ -226,9 +229,10 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
         if (!h) return null
         if (i === 0) start = h.start
         at = h.end
-        // One object per visit, added to in place: a spread per item copied every earlier capture again.
-        if (h.caps) caps = caps ? Object.assign(caps, h.caps) : { ...h.caps }
-        if (h.texts) texts = texts ? Object.assign(texts, h.texts) : { ...h.texts }
+        // A hit owns its captures (nothing else holds them), so the first item's are taken as
+        // they are and the rest added to them: no capture is copied twice.
+        if (h.caps) caps = caps ? Object.assign(caps, h.caps) : h.caps
+        if (h.texts) texts = texts ? Object.assign(texts, h.texts) : h.texts
         last = h
       }
       if (start === undefined) return { end: at, caps, texts, value: input.slice(pos, at) }
@@ -318,11 +322,17 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
     case 'capture': {
       const h = match(node.item, ctx, pos)
       if (!h) return null
+      // Added to the item's own captures in place: copying them here made a capture cost
+      // everything beneath it, at every level of nesting.
+      const caps: Captures = h.caps ?? {}
+      caps[node.name] = h.value
+      const texts: Texts = h.texts ?? {}
+      texts[node.name] = input.slice(h.start ?? pos, h.end)
       return {
         ...(h.start !== undefined ? { start: h.start } : {}),
         end: h.end,
-        caps: merge(h.caps, { [node.name]: h.value }),
-        texts: merge(h.texts ?? null, { [node.name]: input.slice(h.start ?? pos, h.end) }) as Texts,
+        caps,
+        texts,
         value: h.value,
       }
     }
@@ -333,7 +343,7 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       const h = match(node.item, ctx, pos)
       ctx.quiet--
       if (h) return h
-      if (ctx.farthest === before) fail(ctx, pos, node.label)
+      if (ctx.farthest === before) fail(ctx, pos, said(node, '', () => node.label))
       return null
     }
     case 'start':
@@ -394,27 +404,32 @@ export function match(node: Node, ctx: Context, pos: number): Hit | null {
       const q = node.quote
       if (!hasText(ctx, q, pos)) return fail(ctx, pos, wants(node))
       let at = pos + q.length
-      let inner = ''
+      // The value is runs of the input between escapes: taken as slices, joined once at the end
+      // (a character at a time made a string that cost many times its size until flattened).
+      let from = at
+      let parts: string[] | null = null
+      const esc = node.escape
       while (at < input.length) {
         step(ctx)
-        const esc = node.escape
         if (esc && esc !== 'double' && input.startsWith(esc, at)) {
           // An escape keeps the character after it literally; only the escape before a quote
           // or another escape is removed (`\"` → `"`, `\\` → `\`; `\n` stays `\n`).
           const next = input.slice(at + esc.length, at + esc.length + 1)
-          inner += next === q[0] || next === esc[0] ? next : esc + next
+          ;(parts ??= []).push(input.slice(from, at), next === q[0] || next === esc[0] ? next : esc + next)
           at += esc.length + next.length
+          from = at
           continue
         }
         if (input.startsWith(q, at)) {
           if (esc === 'double' && input.startsWith(q, at + q.length)) {
-            inner += q
+            ;(parts ??= []).push(input.slice(from, at), q)
             at += 2 * q.length
+            from = at
             continue
           }
-          return { end: at + q.length, caps: null, value: inner }
+          const rest = input.slice(from, at)
+          return { end: at + q.length, caps: null, value: parts ? parts.join('') + rest : rest }
         }
-        inner += input[at]
         at++
       }
       return fail(ctx, at, said(node, 'close', () => `a closing ${q}`))

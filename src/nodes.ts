@@ -108,6 +108,10 @@ export const LIMITS = Object.freeze({
   quotes: 8,
   /** A capture or column name, in UTF-16 code units. */
   name: 100,
+  /** A label read from JSON (what messages call a piece), in UTF-16 code units. */
+  label: 200,
+  /** How deep a pattern may nest: the engine and every check recurse once a level. */
+  depth: 200,
 })
 
 export const KINDS: readonly Kind[] = [
@@ -144,7 +148,26 @@ export const KINDS: readonly Kind[] = [
  * by the pattern alone. Zero-width checks count as 0, but only when their own pattern is fixed
  * too, so nothing inside a look-behind can scan the text without bound.
  */
+/**
+ * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
+ * timed): widths worked out, nodes read by `admit`, nodes visited by the first-use checks, names
+ * handled by the capture check, regex nodes translated.
+ */
+export const counted = { widths: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
+
+const widthMemo = new WeakMap<Node, number | null>()
 export function fixedWidth(node: Node): number | null {
+  // Once per node: an option list asked its first option twice, so each level of nested choice
+  // doubled the work, and a pattern a few kilobytes long took hours to read.
+  const known = widthMemo.get(node)
+  if (known !== undefined) return known
+  const width = widthOf(node)
+  widthMemo.set(node, width)
+  return width
+}
+
+function widthOf(node: Node): number | null {
+  counted.widths++
   switch (node.kind) {
     case 'literal': {
       let n = 0
@@ -164,9 +187,13 @@ export function fixedWidth(node: Node): number | null {
       return total
     }
     case 'oneOf': {
-      const w = fixedWidth(node.options[0]!)
-      for (const option of node.options) if (fixedWidth(option) !== w) return null
-      return w
+      let width: number | null | undefined
+      for (const option of node.options) {
+        const w = fixedWidth(option)
+        if (width === undefined) width = w
+        else if (w !== width) return null
+      }
+      return width ?? null
     }
     case 'repeat': {
       if (node.max !== node.min) return null
@@ -189,6 +216,48 @@ export function fixedWidth(node: Node): number | null {
     default:
       return null
   }
+}
+
+/** The nodes directly inside `node`, in order. */
+export function children(node: Node): readonly Node[] {
+  switch (node.kind) {
+    case 'sequence':
+      return node.items
+    case 'oneOf':
+      return node.options
+    case 'repeat':
+    case 'followedBy':
+    case 'notFollowedBy':
+    case 'precededBy':
+    case 'notPrecededBy':
+    case 'capture':
+    case 'describedAs':
+    case 'startAt':
+    case 'until':
+      return [node.item]
+    case 'separatedBy':
+      return [node.item, node.separator]
+    case 'columns':
+      return node.separator ? [node.separator] : NO_NODES
+    default:
+      return NO_NODES
+  }
+}
+const NO_NODES: readonly Node[] = Object.freeze([])
+
+const heightMemo = new WeakMap<Node, number>()
+/**
+ * How many levels a node's tree has (a leaf is 1). Once per node, so a sub-pattern used in many
+ * places is measured once. Patterns are made from the inside out, and each node is measured as
+ * it is made, so this never recurses more than a level or two.
+ */
+export function heightOf(node: Node): number {
+  let h = heightMemo.get(node)
+  if (h !== undefined) return h
+  h = 1
+  for (const child of children(node)) h = Math.max(h, 1 + heightOf(child))
+  heightMemo.set(node, h)
+  return h
 }
 
 const capturingMemo = new WeakMap<Node, boolean>()
