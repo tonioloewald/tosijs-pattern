@@ -7,6 +7,9 @@
  * field of the wrong type cannot reach the engine. The builder's own nodes are `adopt`ed instead:
  * they are made by this library, so they are frozen and recorded, not re-read.
  *
+ * Each value is read ONCE, checked, and the checked copy is what is kept: an object that answers
+ * two reads differently (a proxy, a getter) cannot show the check one thing and the engine another.
+ *
  * Admission is the part of a call no step budget covers, so it is kept LINEAR in what it is given:
  * an object used in several places is admitted once (and a cycle is refused), depth is capped,
  * and no message quotes more than a little of the input.
@@ -96,6 +99,13 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       throw new PatternError(`${at}.${k}: expected a whole number ≥ 0`)
     return v
   }
+  const optionalInt = (k: string): number => {
+    const v = o[k]
+    if (v === undefined) return 0
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0)
+      throw new PatternError(`${at}.${k}: expected a whole number ≥ 0`)
+    return v
+  }
   // A delimiter is short, so testing it at a position is a bounded amount of work (LIMITS).
   const short = (k: string, v: string) => {
     if (v.length > LIMITS.delimiter)
@@ -114,8 +124,9 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
   }
   const child = (k: string) => node(o[k], `${at}.${k}`, depth + 1, seen)
   const list = (k: string, min: number) => {
-    const v = o[k]
-    if (!Array.isArray(v) || v.length < min)
+    const given = o[k]
+    const v: unknown[] | null = Array.isArray(given) ? [...given] : null
+    if (!v || v.length < min)
       throw new PatternError(`${at}.${k}: expected a list of at least ${min} nodes`)
     return v.map((c, i) => node(c, `${at}.${k}[${i}]`, depth + 1, seen))
   }
@@ -126,17 +137,18 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       return o.caseless === true ? { kind, text, caseless: true } : { kind, text }
     }
     case 'chars': {
-      const r = o.ranges
-      if (!Array.isArray(r) || r.length === 0)
+      const givenRanges = o.ranges
+      const r: unknown[] | null = Array.isArray(givenRanges) ? [...givenRanges] : null
+      if (!r || r.length === 0)
         throw new PatternError(`${at}.ranges: expected a non-empty list of [from, to] pairs`)
-      const ranges: Ranges = r.map((pair, i) => {
-        if (
-          !Array.isArray(pair) ||
-          pair.length !== 2 ||
-          !pair.every((n) => Number.isInteger(n) && n >= 0 && n <= 0x10ffff)
-        )
+      const code = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0x10ffff
+      const ranges: Ranges = r.map((given, i) => {
+        const pair: unknown[] | null = Array.isArray(given) ? [...given] : null
+        const from = pair?.[0]
+        const to = pair?.[1]
+        if (!pair || pair.length !== 2 || !code(from) || !code(to))
           throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
-        return [pair[0], pair[1]] as [number, number]
+        return [from, to]
       })
       const l = label('label', true)
       const plural = label('plural', true)
@@ -208,26 +220,28 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
         kind,
         item: child('item'),
         separator: child('separator'),
-        min: o.min === undefined ? 0 : int('min')!,
+        min: optionalInt('min'),
         ...(o.trailing === true ? { trailing: true } : {}),
       }
     case 'columns': {
-      const names = o.names
-      if (!Array.isArray(names) || !names.length || !names.every((n) => typeof n === 'string' && isIdentifier(n)))
+      const givenNames = o.names
+      const names: unknown[] | null = Array.isArray(givenNames) ? [...givenNames] : null
+      if (!names || !names.length || !names.every((n): n is string => typeof n === 'string' && isIdentifier(n)))
         throw new PatternError(`${at}.names: expected a list of identifiers`)
-      for (const n of names as string[]) named(`${at}.names`, n)
+      for (const n of names) named(`${at}.names`, n)
       if (new Set(names).size !== names.length) throw new PatternError(`${at}.names: a name appears twice`)
-      const w = o.widths
-      const hasWidths = Array.isArray(w)
-      const hasSeparator = o.separator !== null && o.separator !== undefined
-      if (hasWidths === hasSeparator) throw new PatternError(`${at}: give widths or a separator, not both or neither`)
-      if (hasWidths && (w.length !== names.length || !w.every((n) => Number.isInteger(n) && n > 0)))
+      const givenWidths = o.widths
+      const widths: unknown[] | null = Array.isArray(givenWidths) ? [...givenWidths] : null
+      const separator = o.separator
+      const hasSeparator = separator !== null && separator !== undefined
+      if ((widths !== null) === hasSeparator) throw new PatternError(`${at}: give widths or a separator, not both or neither`)
+      if (widths && (widths.length !== names.length || !widths.every((n): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0)))
         throw new PatternError(`${at}.widths: expected one whole number > 0 per name`)
       return {
         kind,
-        names: [...names] as string[],
-        widths: hasWidths ? ([...w] as number[]) : null,
-        separator: hasSeparator ? child('separator') : null,
+        names,
+        widths: widths as number[] | null,
+        separator: hasSeparator ? node(separator, `${at}.separator`, depth + 1, seen) : null,
       }
     }
     default:

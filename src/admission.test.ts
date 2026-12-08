@@ -130,6 +130,23 @@ describe('reading a pattern is linear in what it is given', () => {
     expect(new Overriding({ kind: 'anyChar' }).toJSON()).toEqual({ kind: 'anyChar' })
   })
 
+  // The check and the pattern must see the same thing: each value is read once and that copy kept.
+  test('an object that answers two reads differently gets no second answer', () => {
+    const twoFaced = <T,>(first: T, later: T): T[] => {
+      let reads = 0
+      return new Proxy([first], { get: (target, key, self) => (key === '0' ? (reads++ === 0 ? first : later) : Reflect.get(target, key, self)) })
+    }
+    const names = fromJSON({ kind: 'columns', names: twoFaced('a', '__proto__'), widths: [1], separator: null })
+    expect((names.toJSON() as Extract<Node, { kind: 'columns' }>).names).toEqual(['a'])
+    const widths = fromJSON({ kind: 'columns', names: ['a'], widths: twoFaced(1, -5), separator: null })
+    expect((widths.toJSON() as Extract<Node, { kind: 'columns' }>).widths).toEqual([1])
+    const pair = new Proxy([97, 98], { get: (t, k, s) => (k === '0' ? 97 + 0 * Math.random() : Reflect.get(t, k, s)) })
+    expect(fromJSON({ kind: 'chars', ranges: [pair] }).find('a')?.text).toBe('a')
+    let kindReads = 0
+    const shifty = { get kind() { return kindReads++ === 0 ? 'anyChar' : 'nope' } }
+    expect(fromJSON(shifty).toJSON()).toEqual({ kind: 'anyChar' })
+  })
+
   test('a label read from JSON is bounded; any label is cut in a message', () => {
     const long = 'L'.repeat(LIMITS.label + 1)
     expect(() => fromJSON({ kind: 'chars', ranges: [[97, 97]], label: long })).toThrow(/\$\.label/)
