@@ -55,6 +55,16 @@ export function admit(json: unknown): Node {
   return node(json, '$', 0, new Map())
 }
 
+/**
+ * `admit` for a list of steps, as ONE reading: an object used in several steps is admitted once
+ * (each step on its own read it again, so the same piece 20,000 times cost 20,000 readings).
+ * Nodes of the library's own are taken as they are.
+ */
+export function admitAll(steps: readonly unknown[]): Node[] {
+  const seen: Seen = new Map()
+  return steps.map((step, i) => node(step, steps.length === 1 ? '$' : `$[${i}]`, 0, seen))
+}
+
 /** A value shown in a message, never at length. */
 const shown = (v: unknown): string =>
   typeof v === 'string' ? JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v) : v === null ? 'null' : typeof v
@@ -116,12 +126,6 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
     if (v.length > LIMITS.name) throw new PatternError(`${where}: a name is at most ${LIMITS.name} characters`)
     return v
   }
-  const label = (k: string, opt = false): string | undefined => {
-    const v = str(k, opt)
-    if (v !== undefined && v.length > LIMITS.label)
-      throw new PatternError(`${at}.${k}: a label is at most ${LIMITS.label} characters`)
-    return v
-  }
   const child = (k: string) => node(o[k], `${at}.${k}`, depth + 1, seen)
   const list = (k: string, min: number) => {
     const given = o[k]
@@ -150,8 +154,8 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
           throw new PatternError(`${at}.ranges[${i}]: expected [from, to] code points`)
         return [from, to]
       })
-      const l = label('label', true)
-      const plural = label('plural', true)
+      const l = str('label', true)
+      const plural = str('plural', true)
       return {
         kind,
         ranges: normalize(ranges),
@@ -190,7 +194,7 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       return { kind, name: named(`${at}.name`, name), item: child('item') }
     }
     case 'describedAs':
-      return { kind, label: label('label')!, item: child('item') }
+      return { kind, label: str('label')!, item: child('item') }
     case 'quoted': {
       const quote = str('quote')!
       if (!quote) throw new PatternError(`${at}.quote: empty`)

@@ -5,15 +5,16 @@
  * runs, so no budget covers it: it has to be LINEAR in what it is given, whatever shape that
  * is. And what a call builds besides the match (a replacement's output) has to be charged like
  * any other work. Each row here is a shape that took exponential or quadratic time, switched the
- * budget off, or built output for nothing.
+ * budget off, built output for nothing, or is a rule a review found no test held.
  *
  * Nothing is timed. Work is COUNTED (`counted` in nodes.ts) at a size where the old behaviour is
  * thousands of times the bound but still finishes, so a regression fails an assertion instead
- * of hanging the run.
+ * of hanging the run. No row here uses a shape that would hang if a memo were removed.
  */
 import { describe, expect, test } from 'bun:test'
-import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node } from './index'
-import { counted, fixedWidth } from './nodes'
+import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node, type Options } from './index'
+import { children, counted, fixedWidth } from './nodes'
+import { trustedPattern } from './pattern'
 
 /** `wrap` applied `n` times around `inner`. */
 const nest = (inner: unknown, n: number, wrap: (x: unknown) => unknown): unknown => {
@@ -21,6 +22,7 @@ const nest = (inner: unknown, n: number, wrap: (x: unknown) => unknown): unknown
   return inner
 }
 const choice = (x: unknown) => ({ kind: 'oneOf', options: [x, { kind: 'anyChar' }] })
+const optional = (x: unknown) => ({ kind: 'repeat', item: x, min: 0, max: 1 })
 /** What `run` adds to each counter. A budget error is an ordinary end for these runs. */
 const work = (run: () => unknown): typeof counted => {
   const before = { ...counted }
@@ -33,6 +35,15 @@ const work = (run: () => unknown): typeof counted => {
 }
 /** Levels of nesting for the counted rows: 2^18 is 262,144, against a bound of a few dozen. */
 const LEVELS = 18
+const roundTrip = (p: Pattern): Pattern => fromJSON(JSON.parse(JSON.stringify(p.toJSON())))
+const refusal = (run: () => unknown): unknown => {
+  try {
+    run()
+  } catch (e) {
+    return e
+  }
+  return null
+}
 
 describe('reading a pattern is linear in what it is given', () => {
   // fixedWidth asked a choice's first option twice, so each level doubled: 40 levels was hours.
@@ -46,29 +57,41 @@ describe('reading a pattern is linear in what it is given', () => {
     expect(work(() => pattern.ifPrecededBy(p).digit().find('a1')).widths).toBeLessThanOrEqual(nodes + 4)
     expect(pattern.ifPrecededBy(p).digit().find('a1')?.text).toBe('1')
     // and the answers are right
-    expect(fixedWidth(fromJSON(nest({ kind: 'anyChar' }, 20, choice)).node)).toBe(1)
+    expect(fixedWidth(fromJSON(nest({ kind: 'anyChar' }, LEVELS, choice)).node)).toBe(1)
     expect(fixedWidth(fromJSON({ kind: 'oneOf', options: [{ kind: 'literal', text: 'ab' }, { kind: 'anyChar' }] }).node)).toBe(null)
     expect(fixedWidth(fromJSON({ kind: 'oneOf', options: [{ kind: 'literal', text: 'ab' }, { kind: 'literal', text: 'cd' }] }).node)).toBe(2)
-    // deep is fine too
-    expect(fromJSON({ kind: 'precededBy', item: nest({ kind: 'anyChar' }, 150, choice) }).find('a')).not.toBeNull()
   })
 
   // The checks walked a pattern as a tree: one used in two places was checked twice, at every level.
-  test('a sub-pattern used in many places is read and checked once', () => {
+  test('a sub-pattern used in many places is read, measured and checked once', () => {
     const twice = (x: unknown) => ({ kind: 'oneOf', options: [x, x] })
     let p = pattern.text('a')
-    for (let i = 0; i < LEVELS; i++) p = pattern.oneOf(p, p)
+    const building = work(() => {
+      for (let i = 0; i < LEVELS; i++) p = pattern.oneOf(p, p)
+    })
+    expect(building.heights).toBeLessThanOrEqual(2 * LEVELS + 2)
     // four checks, each visiting each of the 19 nodes once
     expect(work(() => p.parse('b', { maxSteps: 100 })).checkVisits).toBeLessThanOrEqual(4 * (LEVELS + 1) + 4)
     const shared = nest({ kind: 'literal', text: 'a' }, LEVELS, twice)
-    expect(work(() => fromJSON(shared)).nodesRead).toBe(LEVELS + 1)
+    const reading = work(() => fromJSON(shared))
+    expect(reading.nodesRead).toBe(LEVELS + 1)
+    expect(reading.heights).toBe(LEVELS + 1)
     const read = fromJSON(shared)
     expect(work(() => read.find('b', { maxSteps: 100 })).checkVisits).toBeLessThanOrEqual(4 * (LEVELS + 1) + 4)
     // one node per object given, not one per place it appears
     const top = read.node as Extract<Node, { kind: 'oneOf' }>
     expect(top.options[0]).toBe(top.options[1])
-    // the engine's own work on it is budgeted, at any depth
-    expect(() => fromJSON(nest({ kind: 'literal', text: 'a' }, 150, twice)).find('b', { maxSteps: 100 })).toThrow(PatternBudgetError)
+    // the engine's own work on it is budgeted
+    expect(() => read.find('b', { maxSteps: 100 })).toThrow(PatternBudgetError)
+  })
+
+  // Each step of an array was read on its own, so one piece in 20,000 steps was read 20,000 times.
+  test('steps given as a list are one reading', () => {
+    const piece = { kind: 'oneOf', options: Array.from({ length: 50 }, (_, i) => ({ kind: 'literal', text: `k${i}` })) }
+    expect(work(() => new Pattern(Array.from({ length: 200 }, () => piece) as Node[])).nodesRead).toBe(51)
+    const made = new Pattern([piece, piece] as Node[])
+    expect(made.steps[0]).toBe(made.steps[1])
+    expect(() => new Pattern([{ kind: 'anyChar' }, { kind: 'nope' }] as unknown as Node[])).toThrow(/\$\[1\]\.kind/)
   })
 
   test('an object that contains itself is refused', () => {
@@ -85,21 +108,20 @@ describe('reading a pattern is linear in what it is given', () => {
     const p = fromJSON({ kind: 'sequence', items })
     // n names into the sequence's set, and one copy of an empty set per capture (was n²/2 = 2,000,000)
     expect(work(() => p.find('x', { maxSteps: 10 })).captureNames).toBeLessThanOrEqual(3 * n)
-    const big = fromJSON({ kind: 'sequence', items: Array.from({ length: 200_000 }, (_, i) => ({ kind: 'capture', name: `c${i}`, item: { kind: 'anyChar' } })) })
-    work(() => big.find('x', { maxSteps: 10 }))
   })
 
-  test('depth is bounded for every pattern, and a shared one counts where it is deepest', () => {
-    const optional = (x: unknown) => ({ kind: 'repeat', item: x, min: 0, max: 1 })
+  test('depth is bounded for every pattern, exactly, and a shared piece counts where it is deepest', () => {
     expect(fromJSON(nest({ kind: 'anyChar' }, LIMITS.depth, optional)).find('a')?.text).toBe('a')
     expect(() => fromJSON(nest({ kind: 'anyChar' }, LIMITS.depth + 1, optional))).toThrow(/nested deeper than 200/)
-    const deep = nest({ kind: 'anyChar' }, 150, optional)
-    expect(() => fromJSON({ kind: 'sequence', items: [deep, nest(deep, 100, optional)] })).toThrow(/nested deeper than 200/)
+    // a piece 101 levels tall, used directly and again 100 levels down: its last level is 201 down
+    const tall = nest({ kind: 'anyChar' }, 100, optional)
+    expect(() => fromJSON({ kind: 'sequence', items: [tall, nest(tall, 100, optional)] })).toThrow(/nested deeper than 200/)
+    expect(fromJSON({ kind: 'sequence', items: [tall, nest(tall, 99, optional)] }).find('aa')?.text).toBe('aa')
     // the builder used to have no limit: 1,000 deep was a RangeError from the engine
     let p = pattern.anyChar()
-    expect(() => {
-      for (let i = 0; i < LIMITS.depth + 50; i++) p = pattern.optional(p)
-    }).toThrow(/nests at most 200/)
+    for (let i = 0; i < LIMITS.depth; i++) p = pattern.optional(p)
+    expect(p.find('a')?.text).toBe('a')
+    expect(() => pattern.optional(p)).toThrow(/nests at most 200/)
   })
 
   test('a field of the wrong type never reaches the engine', () => {
@@ -113,8 +135,41 @@ describe('reading a pattern is linear in what it is given', () => {
     expect(() => new Pattern([{ kind: 'anyChar' }, 'x' as unknown as Node])).toThrow(PatternError)
   })
 
+  // The check and the pattern must see the same thing: each value is read once and that copy kept.
+  test('an object that answers two reads differently gets no second answer', () => {
+    /** An object whose `key` is `first` the first time it is read and `later` after that. */
+    const shifting = (base: Record<string, unknown>, key: string, first: unknown, later: unknown) => {
+      let reads = 0
+      return Object.defineProperty({ ...base }, key, { enumerable: true, get: () => (reads++ === 0 ? first : later) })
+    }
+    /** A list whose first item is `first` the first time it is read and `later` after that. */
+    const shiftingList = (first: unknown, later: unknown, ...rest: unknown[]): unknown[] => {
+      let reads = 0
+      return new Proxy([first, ...rest], { get: (t, k, s) => (k === '0' ? (reads++ === 0 ? first : later) : Reflect.get(t, k, s)) })
+    }
+    const bad = { length: -1e9 }
+    const any = { kind: 'anyChar' }
+    const cases: [string, unknown, unknown][] = [
+      ['kind', shifting({}, 'kind', 'anyChar', 'nope'), any],
+      ['a string', shifting({ kind: 'literal' }, 'text', 'a', bad), { kind: 'literal', text: 'a' }],
+      ['a flag', shifting({ kind: 'literal', text: 'a' }, 'caseless', true, 'yes'), { kind: 'literal', text: 'a', caseless: true }],
+      ['a number', shifting({ kind: 'repeat', item: any, max: null }, 'min', 1, -5), { kind: 'repeat', item: any, min: 1, max: null }],
+      ['a nullable number', shifting({ kind: 'repeat', item: any, min: 0 }, 'max', 3, -5), { kind: 'repeat', item: any, min: 0, max: 3 }],
+      ['an optional number', shifting({ kind: 'separatedBy', item: any, separator: any }, 'min', 2, -5), { kind: 'separatedBy', item: any, separator: any, min: 2 }],
+      ['an escape', shifting({ kind: 'quoted', quote: '"' }, 'escape', '\\', bad), { kind: 'quoted', quote: '"', escape: '\\' }],
+      ['a node', shifting({ kind: 'until' }, 'item', any, { kind: 'nope' }), { kind: 'until', item: any }],
+      ['a list of nodes', { kind: 'oneOf', options: shiftingList(any, { kind: 'nope' }, any) }, { kind: 'oneOf', options: [any, any] }],
+      ['a list of ranges', { kind: 'chars', ranges: shiftingList([97, 97], ['x', 'y']) }, { kind: 'chars', ranges: [[97, 97]] }],
+      ['a range', { kind: 'chars', ranges: [shiftingList(97, 'x', 99)] }, { kind: 'chars', ranges: [[97, 99]] }],
+      ['names', { kind: 'columns', names: shiftingList('a', '__proto__'), widths: [1], separator: null }, { kind: 'columns', names: ['a'], widths: [1], separator: null }],
+      ['widths', { kind: 'columns', names: ['a'], widths: shiftingList(1, -5), separator: null }, { kind: 'columns', names: ['a'], widths: [1], separator: null }],
+      ['a separator', shifting({ kind: 'columns', names: ['a', 'b'], widths: null }, 'separator', any, { kind: 'nope' }), { kind: 'columns', names: ['a', 'b'], widths: null, separator: any }],
+    ]
+    for (const [name, given, read] of cases) expect([name, fromJSON(given).toJSON()]).toEqual([name, read as Node])
+  })
+
   // What the builder is handed goes into a pattern unread, so "is a pattern" cannot be imitated.
-  test('only a real pattern is taken as one by the builder', () => {
+  test('only a real pattern is taken as one, and it runs the node it was made with', () => {
     const bad = { kind: 'literal', text: { length: -10 } } as unknown as Node
     const lookalike = Object.create(Pattern.prototype, { steps: { value: [bad] }, node: { value: bad } }) as Pattern
     expect(() => pattern.oneOf(lookalike, 'a')).toThrow(/expected a pattern or a string/)
@@ -123,63 +178,177 @@ describe('reading a pattern is linear in what it is given', () => {
         return bad
       }
     }
-    const made = pattern.oneOf(new Overriding({ kind: 'anyChar' }), 'a')
-    expect(made.toJSON()).toEqual({ kind: 'oneOf', options: [{ kind: 'anyChar' }, { kind: 'literal', text: 'a' }] })
-    // and the pattern's own operations run the node it was made with
-    expect(new Overriding({ kind: 'anyChar' }).find('a')?.text).toBe('a')
-    expect(new Overriding({ kind: 'anyChar' }).toJSON()).toEqual({ kind: 'anyChar' })
+    const real = new Overriding({ kind: 'anyChar' })
+    expect(pattern.oneOf(real, 'a').toJSON()).toEqual({ kind: 'oneOf', options: [{ kind: 'anyChar' }, { kind: 'literal', text: 'a' }] })
+    // every operation of its own runs the node it was made with
+    expect(real.toJSON()).toEqual({ kind: 'anyChar' })
+    expect(real.parse('a').ok).toBe(true)
+    expect(real.matches('a')).toBe(true)
+    expect(real.find('a')?.text).toBe('a')
+    expect(real.findAll('ab').length).toBe(2)
+    expect(real.replaceAll('ab', '#')).toBe('##')
+    expect(real.split('ab')).toEqual(['', '', ''])
+    expect(real.describe()).toBe(pattern.anyChar().describe())
+    expect(real.toCode()).toBe(pattern.anyChar().toCode())
+    expect(real.describedAs('x').toJSON()).toEqual({ kind: 'describedAs', label: 'x', item: { kind: 'anyChar' } })
+    // and the first-use checks read it too: a lost capture is still refused
+    const lost = new Overriding({ kind: 'repeat', item: { kind: 'capture', name: 'd', item: { kind: 'anyChar' } }, min: 1, max: null })
+    expect(() => lost.find('1')).toThrow(/inside a repetition/)
   })
 
-  // The check and the pattern must see the same thing: each value is read once and that copy kept.
-  test('an object that answers two reads differently gets no second answer', () => {
-    const twoFaced = <T,>(first: T, later: T): T[] => {
-      let reads = 0
-      return new Proxy([first], { get: (target, key, self) => (key === '0' ? (reads++ === 0 ? first : later) : Reflect.get(target, key, self)) })
+  // A limit only at the door would refuse what the builder had made: a stored pattern that will not load.
+  test('whatever the builder makes reads back from its own JSON', () => {
+    const spec = 'q'.repeat(500)
+    const d = 'a'.repeat(LIMITS.delimiter)
+    let deep = pattern.anyChar()
+    for (let i = 0; i < LIMITS.depth; i++) deep = pattern.optional(deep)
+    const made: [string, Pattern][] = [
+      ['a long set', pattern.charIn(spec)],
+      ['a long set, plural', pattern.charsIn(spec)],
+      ['a long negated set', pattern.charNotIn(spec)],
+      ['a long label', pattern.digits().describedAs('L'.repeat(500))],
+      ['a long literal', pattern.text('z'.repeat(5_000))],
+      ['delimiters at the limit', pattern.quoted(d, { escape: d }).balanced(d, ')', { quotes: '"\'`~^|!?', escape: d })],
+      ['a name at the limit', pattern.digits().as('n'.repeat(LIMITS.name))],
+      ['depth at the limit', deep],
+    ]
+    for (const [name, p] of made) {
+      expect([name, roundTrip(p).toJSON()]).toEqual([name, p.toJSON()])
+      expect([name, new Pattern(JSON.parse(JSON.stringify(p.toJSON()))).toJSON()]).toEqual([name, p.toJSON()])
     }
-    const names = fromJSON({ kind: 'columns', names: twoFaced('a', '__proto__'), widths: [1], separator: null })
-    expect((names.toJSON() as Extract<Node, { kind: 'columns' }>).names).toEqual(['a'])
-    const widths = fromJSON({ kind: 'columns', names: ['a'], widths: twoFaced(1, -5), separator: null })
-    expect((widths.toJSON() as Extract<Node, { kind: 'columns' }>).widths).toEqual([1])
-    const pair = new Proxy([97, 98], { get: (t, k, s) => (k === '0' ? 97 + 0 * Math.random() : Reflect.get(t, k, s)) })
-    expect(fromJSON({ kind: 'chars', ranges: [pair] }).find('a')?.text).toBe('a')
-    let kindReads = 0
-    const shifty = { get kind() { return kindReads++ === 0 ? 'anyChar' : 'nope' } }
-    expect(fromJSON(shifty).toJSON()).toEqual({ kind: 'anyChar' })
   })
 
-  test('a label read from JSON is bounded; any label is cut in a message', () => {
-    const long = 'L'.repeat(LIMITS.label + 1)
-    expect(() => fromJSON({ kind: 'chars', ranges: [[97, 97]], label: long })).toThrow(/\$\.label/)
-    expect(() => fromJSON({ kind: 'describedAs', label: long, item: { kind: 'anyChar' } })).toThrow(/\$\.label/)
-    expect(fromJSON({ kind: 'chars', ranges: [[97, 97]], label: 'L'.repeat(LIMITS.label) }).find('a')?.text).toBe('a')
+  test('a long label or literal is cut in a message, and only there', () => {
     const r = pattern.charIn('q'.repeat(50_000)).parse('a')
+    expect(r.ok ? [] : r.error.expected.map((e) => e.length)).toEqual([301])
     expect(r.ok ? 0 : r.error.message.length).toBeLessThan(500)
+    const labelled = pattern.digits().describedAs('L'.repeat(5_000)).parse('a')
+    expect(labelled.ok ? [] : labelled.error.expected.map((e) => e.length)).toEqual([301])
+    expect(pattern.digits().describedAs('L'.repeat(5_000)).describe()).toContain('L'.repeat(5_000))
   })
 
-  test('a parse error names a few of what it expected and counts the rest', () => {
+  test('a parse error names a few of what it expected, counts the rest, and says where', () => {
     const r = pattern.oneOf(...Array.from({ length: 100 }, (_, i) => `k${i}`)).parse('z')
     expect(r.ok).toBe(false)
     if (r.ok) return
     expect(r.error.expected.length).toBe(100)
     expect(r.error.message).toContain('or 88 more')
     expect(r.error.message.length).toBeLessThan(400)
-    // line and column as before, over several line breaks
-    const at = pattern.lines(pattern.digits()).parse('1\n22\nx3')
-    expect(at.ok ? null : [at.error.line, at.error.column]).toEqual([3, 1])
+    const where = (p: Pattern, input: string) => {
+      const out = p.parse(input)
+      return out.ok ? null : [out.error.at, out.error.line, out.error.column]
+    }
+    expect(where(pattern.lines(pattern.digits()), '1\n22\nx3')).toEqual([5, 3, 1])
+    // a failure AT a line break is still on the line the break ends
+    expect(where(pattern.text('a').text('b'), 'a\nb')).toEqual([1, 1, 2])
+    expect(where(pattern.text('a\n').text('b'), 'a\nc')).toEqual([2, 2, 1])
+    expect(where(pattern.digits(), 'x')).toEqual([0, 1, 1])
   })
 
   test('a refused pattern is refused the same way each time', () => {
     const lost = pattern.oneOrMore(pattern.digit().as('d'))
-    const refusal = (): unknown => {
-      try {
-        lost.find('1')
-      } catch (e) {
-        return e
+    const first = refusal(() => lost.find('1'))
+    expect(first).toBeInstanceOf(PatternError)
+    expect(refusal(() => lost.find('1'))).toBe(first)
+  })
+
+  // Nodes the library makes are not re-read, so the same rules are checked once more at first
+  // use: a mistake in the builder or the translator does not become a pattern that runs.
+  test('the first-use check is a backstop for the library’s own nodes', () => {
+    const name = trustedPattern({ kind: 'capture', name: '__proto__', item: { kind: 'anyChar' } })
+    expect(() => name.find('a')).toThrow(/a name is an identifier/)
+    const long = trustedPattern({ kind: 'quoted', quote: 'a'.repeat(LIMITS.delimiter + 1), escape: null })
+    expect(() => long.find('a')).toThrow(/a delimiter is at most 64/)
+    const column = trustedPattern({ kind: 'columns', names: ['n'.repeat(LIMITS.name + 1)], widths: [1], separator: null })
+    expect(() => column.find('a')).toThrow(/a name is at most 100/)
+  })
+
+  test('a pattern’s nodes and the lists in them are frozen, however it was made', () => {
+    const frozen = (node: Node): boolean =>
+      Object.isFrozen(node) && Object.values(node).every((v) => !Array.isArray(v) || (Object.isFrozen(v) && v.every((x) => !Array.isArray(x) || Object.isFrozen(x)))) && children(node).every(frozen)
+    const made = pattern.oneOf('a', pattern.charIn('a-z0-9').as('c')).columns(['a', 'b'], { separatedBy: ',' })
+    expect(frozen(made.node)).toBe(true)
+    expect(frozen(roundTrip(made).node)).toBe(true)
+    expect(frozen(fromRegex(/(?<y>\d{4})-[a-f]+/).node)).toBe(true)
+    expect(frozen(new Pattern({ kind: 'chars', ranges: [[97, 99]] }).node)).toBe(true)
+  })
+
+  test('a delimited row’s separator is reached by the checks, and each column is a step', () => {
+    const skip = pattern.columns(['a', 'b'], { separatedBy: pattern.startAt(',') })
+    expect(() => skip.find('1,2')).toThrow(/only a pattern's first step/)
+    const delimited = pattern.columns(['a', 'b', 'c'], { separatedBy: ',' })
+    expect(children(delimited.node).length).toBe(1)
+    expect(delimited.parse('1,2,3').steps).toBe(19) // 16 in 0.1.0: a step a column
+  })
+})
+
+describe('a piece used in two places is checked for each place', () => {
+  // The checks remember a node, so what they remember must be per place it can be used. Each
+  // pair is run in both orders, on fresh pieces: the answer must not depend on which came first.
+  const thrown = (run: () => unknown): string => {
+    const e = refusal(run)
+    return e === null ? 'ok' : String((e as Error).message)
+  }
+  const inBothOrders = (pieces: () => [() => unknown, RegExp | null, () => unknown, RegExp | null]) => {
+    for (const flip of [false, true]) {
+      const [a, aRefused, b, bRefused] = pieces()
+      const runs: [() => unknown, RegExp | null][] = flip ? [[b, bRefused], [a, aRefused]] : [[a, aRefused], [b, bRefused]]
+      for (const [run, refused] of runs) {
+        const said = thrown(run)
+        if (refused) expect(said).toMatch(refused)
+        else expect(said).toBe('ok')
       }
     }
-    const first = refusal()
-    expect(first).toBeInstanceOf(PatternError)
-    expect(refusal()).toBe(first)
+  }
+  test('a capture: collected in a captured list, lost in a bare one', () => {
+    inBothOrders(() => {
+      const d = pattern.digit().as('d')
+      return [() => pattern.oneOrMore(d).as('list').find('12'), null, () => pattern.oneOrMore(d).find('12'), /inside a repetition/]
+    })
+  })
+  test('a capture: kept in a sequence, nothing to capture in a look-ahead', () => {
+    inBothOrders(() => {
+      const d = pattern.digit().as('d')
+      return [() => pattern.group(d).letter().find('1a'), null, () => pattern.ifFollowedBy(d).digit().find('1'), /nothing to capture/]
+    })
+  })
+  test('a name: once is fine, twice in one sequence is not, however often it was checked', () => {
+    const d = pattern.digit().as('d')
+    expect(d.find('1')?.captures).toEqual({ d: '1' })
+    expect(() => pattern.group(d).group(d).find('12')).toThrow(/appears twice/)
+    expect(() => pattern.group(d).group(d).find('12')).toThrow(/appears twice/)
+    expect(pattern.oneOf(d, pattern.letter().as('d')).find('a')?.captures).toEqual({ d: 'a' })
+  })
+  test('a skip: fine first, refused later', () => {
+    inBothOrders(() => {
+      const skip = pattern.startAfter(',')
+      return [() => pattern.group(skip).digit().find('a,1'), null, () => pattern.digit().group(skip).find('1,'), /only a pattern's first step/]
+    })
+  })
+})
+
+describe('captures mean what they did', () => {
+  // The engine adds a capture to its item's captures in place. These pin what a copy made obvious.
+  test('a capture keeps the captures inside it', () => {
+    const r = pattern.repeat(pattern.digit().as('d'), 1).as('list').parse('1')
+    expect(r.ok && [r.captures, r.texts]).toEqual([{ d: '1', list: '1' }, { d: '1', list: '1' }])
+  })
+  test('captures are in the order they are written', () => {
+    const r = pattern.group(pattern.digit().as('d').letter().as('l')).as('both').digit().as('last').parse('1a2')
+    expect(r.ok && [Object.keys(r.captures), Object.keys(r.texts)]).toEqual([
+      ['d', 'l', 'both', 'last'],
+      ['d', 'l', 'both', 'last'],
+    ])
+  })
+  test('a capture’s text begins where its match does, after a skip', () => {
+    const m = pattern.group(pattern.startAfter('$').number()).as('whole').find('a $3.50')
+    expect(m && [m.texts.whole, m.captures.whole, m.text]).toEqual(['3.50', 3.5, '3.50'])
+  })
+  test('a failed option leaves nothing behind', () => {
+    const p = pattern.oneOf(pattern.digit().as('a').letter().as('b').text('!'), pattern.digit().as('c'))
+    expect(p.find('1a?')?.captures).toEqual({ c: '1' })
+    const twice = [p.find('1a?'), p.find('1a?')]
+    expect(twice[0]?.captures).not.toBe(twice[1]?.captures)
   })
 })
 
@@ -189,7 +358,7 @@ describe('what a replacement adds is charged', () => {
     run(meter)
     return meter.steps
   }
-  test('a step a character, and one a piece', () => {
+  test('a step a character and one a piece, and the template read once', () => {
     const p = pattern.digits()
     const input = 'a1 b22 c333'
     const found = steps((meter) => p.findAll(input, { meter }))
@@ -203,26 +372,42 @@ describe('what a replacement adds is charged', () => {
     expect(steps((meter) => named.replaceAll(input, '<{n}{n}>', { meter })) - foundNamed).toBe(8 + 3 * (2 + 2 + 2) + 2 * (1 + 2 + 3))
   })
   // 20,000 empty matches and a 10,000-character template: 200M characters, for 20,001 steps.
-  test('a long template over many matches meets the budget', () => {
+  test('a long template over many matches meets the budget, and the meter says so', () => {
     const p = fromJSON({ kind: 'lineStart' })
-    expect(() => p.replaceAll('\n'.repeat(20_000), 'y'.repeat(10_000), { maxSteps: 1_000_000 })).toThrow(PatternBudgetError)
     const meter = { steps: 0 }
     expect(() => p.replaceAll('\n'.repeat(20_000), 'y'.repeat(10_000), { maxSteps: 1_000_000, meter })).toThrow(PatternBudgetError)
+    expect(meter.steps).toBeGreaterThan(1_000_000)
     expect(meter.steps).toBeLessThanOrEqual(1_000_000 + 10_001)
+    const first = { steps: 0 }
+    expect(() => p.replaceFirst('\n', 'y'.repeat(10_000), { maxSteps: 100, meter: first })).toThrow(PatternBudgetError)
+    expect(first.steps).toBeGreaterThan(100)
   })
   test('a long capture inserted many times meets the budget', () => {
     const p = pattern.anyChars().as('a')
     expect(() => p.replaceAll('x'.repeat(100_000), '{a}'.repeat(5_000))).toThrow(PatternBudgetError)
   })
-  test('templates mean what they did', () => {
+  test('a meter that cannot be added to is refused before a replacement runs', () => {
+    for (const run of [(o: Options) => pattern.digits().replaceAll('a1', '#', o), (o: Options) => pattern.digits().replaceFirst('a1', '#', o)])
+      expect(() => run({ meter: Object.freeze({ steps: 0 }) })).toThrow(/meter/)
+  })
+  test('templates and functions mean what they did', () => {
     const p = pattern.digits().as('n')
     expect(p.replaceAll('a1b22', '[{n}]')).toBe('a[1]b[22]')
     expect(p.replaceAll('a1', '{{{n}}}')).toBe('a{1}')
     expect(p.replaceFirst('a1b22', '#')).toBe('a#b22')
     expect(() => p.replaceAll('a1', '{m}')).toThrow(/captures \{n\}/)
     expect(() => p.replaceAll('a1', '{n')).toThrow(/unclosed/)
+    // read left to right: a wrong name before an unclosed brace is what is reported
+    expect(() => p.replaceAll('a1', '{m}{n')).toThrow(/captures \{n\}/)
+    expect(() => p.replaceAll('a1', 'x{n}{')).toThrow(/unclosed/)
     // a template is not read when nothing matched
     expect(p.replaceAll('abc', '{n')).toBe('abc')
+    // a function's result joins the output as string addition joins it
+    const both = { valueOf: () => 'V', toString: () => 'S' } as unknown as string
+    expect(p.replaceAll('a1', () => both)).toBe('aV')
+    expect(p.replaceAll('a1', () => 7 as unknown as string)).toBe('a7')
+    // replaceFirst starts where find would
+    expect(p.replaceFirst('a1 b2 c3', '#', { from: 3 } as Options)).toBe('a1 b# c3')
   })
 })
 
@@ -251,20 +436,29 @@ describe('translating a regex is a front end: linear, and capped', () => {
     expect(fromRegex(`(?<=${nestLook(LEVELS)}|bb)x`).find('bbx')?.text).toBe('x')
     // a few regex nodes a level, each translated once or twice (2^18 = 262,144 before)
     expect(counted.translated - before).toBeLessThanOrEqual(40 * LEVELS)
-    expect(code('(?<=' + '(?:'.repeat(60) + 'a' + '|b)'.repeat(60) + ')x')).toBe('ok')
-    expect(fromRegex('(?<=' + '(?:'.repeat(60) + 'a' + '|b)'.repeat(60) + ')x').find('bx')?.text).toBe('x')
   })
   test('a regex past the size or depth the translator reads is refused with a code', () => {
-    expect(code('a'.repeat(10_001))).toBe('too-large')
-    expect(code('a'.repeat(10_000))).toBe('ok')
+    expect(code('a'.repeat(100_001))).toBe('too-large')
+    expect(code('a'.repeat(100_000))).toBe('ok')
+    // a word list of 3,000 alternatives is an ordinary regex
+    expect(code(Array.from({ length: 3_000 }, (_, i) => `w${i}`).join('|'))).toBe('ok')
     expect(code('(?:'.repeat(LIMITS.depth + 1) + 'a' + ')'.repeat(LIMITS.depth + 1))).toBe('too-large')
-    expect(code('\\k'.repeat(5_000))).toBe('ok') // was a scan of the whole source for each \k
+    expect(code('(?:'.repeat(LIMITS.depth) + 'a' + ')'.repeat(LIMITS.depth))).toBe('ok')
+    // depth is nesting, not how many groups there are
+    expect(code('(?:a)'.repeat(300))).toBe('ok')
+    expect(code('\\k'.repeat(5_000))).toBe('ok')
     // within the group limit, but the pattern it becomes is deeper than a pattern may be
     expect(code(`(?<=${nestLook(150)}|bb)x`)).toBe('too-large')
   })
-  test('a group name a capture cannot have is refused with a code', () => {
-    expect(code('(?<__proto__>a)')).toBe('capture-name')
-    expect(code('(?<π>a)')).toBe('capture-name')
+  test('a group name a capture cannot have is refused with a code, however the group is translated', () => {
+    const long = 'n'.repeat(LIMITS.name + 1)
+    for (const name of ['__proto__', 'π', long]) {
+      expect([name.slice(0, 12), code(`(?<${name}>a)`)]).toEqual([name.slice(0, 12), 'capture-name'])
+      // a lazy group is translated by another path
+      expect([name.slice(0, 12), code(`(?<${name}>a*?)b`)]).toEqual([name.slice(0, 12), 'capture-name'])
+      expect([name.slice(0, 12), code(`(?<${name}>\\w*?)`)]).toEqual([name.slice(0, 12), 'capture-name'])
+    }
     expect(code('(?<year>\\d+)')).toBe('ok')
+    expect(fromRegex('(?<word>\\w*?)-').find('ab-')?.captures).toEqual({ word: 'ab' })
   })
 })

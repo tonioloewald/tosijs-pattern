@@ -17,7 +17,7 @@
  */
 import type { Node, Ranges } from './nodes'
 import { children, counted, fixedWidth, heightOf, LIMITS } from './nodes'
-import { admit, adopt, isAdmitted } from './admit'
+import { admitAll, adopt } from './admit'
 import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
 import {
@@ -86,13 +86,14 @@ export { PatternError, PatternBudgetError }
 let trusting = false
 
 /**
- * Whether `x` is a pattern this module made, and its node. Both read the private field, set in
- * the class's static block: `instanceof` and the public `node` getter can be imitated (an object
- * with the prototype and a `node` of its own; a subclass that overrides the getter), and what
- * `toNode` returns goes into a pattern unread.
+ * Whether `x` is a pattern this module made, and its node: recorded by the constructor, in a
+ * table only this module holds. `instanceof` and the public `node` getter can be imitated (an
+ * object with the prototype and a `node` of its own; a subclass that overrides the getter), and
+ * what `toNode` returns goes into a pattern unread.
  */
-let isPattern: (x: unknown) => x is Pattern
-let nodeOf: (p: Pattern) => Node | null
+const made = new WeakMap<object, Node | null>()
+const isPattern = (x: unknown): x is Pattern => typeof x === 'object' && x !== null && made.has(x)
+const nodeOf = (p: Pattern): Node | null => made.get(p) ?? null
 
 function toNode(piece: Piece, where: string): Node {
   if (typeof piece === 'string') {
@@ -169,11 +170,6 @@ export class Pattern {
   #checked = false
   #refusal: PatternError | null = null
 
-  static {
-    isPattern = (x: unknown): x is Pattern => typeof x === 'object' && x !== null && #node in x
-    nodeOf = (p) => p.#node
-  }
-
   /**
    * A pattern from nodes. Nodes this library made are taken as they are; anything else is read
    * and validated by the same door `fromJSON` uses (`admit`), and the pattern is built from what
@@ -181,13 +177,14 @@ export class Pattern {
    */
   constructor(steps: Node | readonly Node[]) {
     const given: Node[] = Array.isArray(steps) ? [...steps] : [steps as Node]
-    const list = trusting ? given.map(adopt) : given.map((n) => (isAdmitted(n) ? n : admit(n)))
+    const list = trusting ? given.map(adopt) : admitAll(given)
     this.steps = Object.freeze(list)
     this.#node =
       list.length === 0 ? null : list.length === 1 ? list[0]! : adopt({ kind: 'sequence', items: list })
     // The engine and every check recurse once a level, so depth is bounded for every pattern.
     if (this.#node && heightOf(this.#node) > LIMITS.depth + 1)
       throw new PatternError(`a pattern nests at most ${LIMITS.depth} deep, and this one is ${heightOf(this.#node) - 1}`)
+    made.set(this, this.#node)
     Object.freeze(this)
   }
 
@@ -714,7 +711,7 @@ export class Pattern {
     checkMeter(options)
     const ctx = context(input, options.maxSteps ?? DEFAULT_MAX_STEPS)
     try {
-      const one = first ? this.#find(input, ctx, 0) : null
+      const one = first ? this.#find(input, ctx, (options as { from?: number }).from ?? 0) : null
       return replace(input, first ? (one ? [one] : []) : this.#findAll(input, ctx), replacement, ctx)
     } finally {
       if (options.meter) options.meter.steps += ctx.steps
@@ -784,7 +781,7 @@ function freezeNode<T>(x: T): T {
 }
 
 /** A replacement template, read once: text, and the names of captures to insert. */
-type TemplatePart = string | { name: string }
+type TemplatePart = string | { name: string } | { unclosed: true }
 function templateParts(template: string): TemplatePart[] {
   const parts: TemplatePart[] = []
   let text = ''
@@ -795,9 +792,14 @@ function templateParts(template: string): TemplatePart[] {
       i++
     } else if (c === '{') {
       const close = template.indexOf('}', i)
-      if (close < 0) throw new PatternError(`replacement: unclosed { in ${JSON.stringify(template.length > 60 ? `${template.slice(0, 60)}…` : template)}`)
       if (text) parts.push(text)
       text = ''
+      if (close < 0) {
+        // Reported when a match is filled as far as this, so a wrong name before it is still
+        // the first thing said, as it was.
+        parts.push({ unclosed: true })
+        return parts
+      }
       parts.push({ name: template.slice(i + 1, close) })
       i = close
     } else text += c
@@ -818,7 +820,7 @@ function replace(input: string, matches: Match[], replacement: string | ((m: Mat
   for (const m of matches) {
     out.push(input.slice(last, m.start))
     if (typeof replacement === 'function') {
-      const text = String(replacement(m))
+      const text = '' + (replacement(m) as unknown as string) // as `out += result` joined it
       charge(ctx, 1 + text.length)
       out.push(text)
     } else {
@@ -833,6 +835,8 @@ function replace(input: string, matches: Match[], replacement: string | ((m: Mat
           out.push(part)
           continue
         }
+        if ('unclosed' in part)
+          throw new PatternError(`replacement: unclosed { in ${JSON.stringify(replacement.length > 60 ? `${replacement.slice(0, 60)}…` : replacement)}`)
         if (!Object.hasOwn(m.texts, part.name))
           throw new PatternError(
             `replacement names {${part.name}}, but the pattern captures ${
@@ -956,6 +960,9 @@ function capturesIn(node: Node, inList: boolean, check: string | null): Readonly
       if (node.separator) checkCaptures(node.separator, inList, "columns()'s separator")
       return none
     default:
+      // No kind above holds a node without saying what its captures mean; one added later is
+      // at least looked inside.
+      for (const child of children(node)) checkCaptures(child, inList, check)
       return none
   }
 }

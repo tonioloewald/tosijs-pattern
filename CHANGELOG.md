@@ -13,26 +13,36 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - **What a pattern may hold is bounded** (`LIMITS`, exported from the package and frozen). A
   delimiter (a quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code
   units; `balanced` skips at most 8 quote characters; a capture or column name is at most 100; a
-  label read from JSON is at most 200; a pattern nests at most 200 deep. Match a longer marker as
-  text, which is charged by its length: `pattern.text(open)…until(close)`.
+  pattern nests at most 200 deep. The builder and `fromJSON` hold to the same four, so whatever
+  the builder makes reads back from its own JSON. Match a longer marker as text, which is
+  charged by its length: `pattern.text(open)…until(close)`.
 - **Every pattern comes in by one door.** `new Pattern(node)` now reads and validates what it is
   given exactly as `fromJSON` does, and is built from what the validator returns: a node of the
   wrong shape, a field of the wrong type, a name that is not an identifier, or anything past a
   limit is refused WHEN THE PATTERN IS MADE, with the path (it was checked in part, on first
   use). The objects you pass are left alone (they were frozen in place). A pattern saved from
   0.1.0 with a delimiter over 64 is refused by `fromJSON`.
-- **A replacement's output counts as steps**: one a character and one a piece. `replaceAll` and
-  `replaceFirst` can now end in `PatternBudgetError` when what they would build is larger than
-  the budget allows.
+- **A replacement's output counts as steps**: one a character and one a piece, and a template's
+  length once when it is first read. `replaceAll` and `replaceFirst` can now end in
+  `PatternBudgetError` when what they would build is larger than the budget allows. They run the
+  pattern's own search, so a subclass that overrides `find` or `findAll` no longer changes them.
 - **Some step counts rise**, so a call that just fitted its budget can now exceed it:
   `number()` and `integer()` count one more step for an attempt that fails after a `-`, and a
-  fixed-width `columns` row counts one more step a column.
-- **`fromRegex` reads at most 10,000 characters and 200 levels of groups**, and refuses past
-  them with the code `too-large`. A group name a capture cannot have (longer than 100, not ASCII,
-  or `__proto__`) is refused with the code `capture-name`; it used to build a pattern that
-  failed later, or was wrong.
-- A parse error's message names up to 12 of the things it expected and counts the rest
-  (`error.expected` still lists them all), and a long literal or label is shown by its start.
+  `columns` row (fixed-width or delimited) counts one more step a column.
+- **`fromRegex` reads at most 100,000 characters and 200 levels of nested groups**, and refuses
+  past them, or when the pattern a regex becomes would nest deeper than 200, with the code
+  `too-large`. A group name a capture cannot have is refused with the code `capture-name`:
+  `__proto__` (which built a pattern that lost the capture), a name over 100 characters, and a
+  name that is not ASCII (`(?<café>…)` worked in 0.1.0; a capture's name is an ASCII identifier
+  everywhere else). `RefusalCode` has those two new members.
+- **A pattern is recognised by having been made by this library**, not by its prototype: an
+  object that only looks like one is not accepted as a piece, and a subclass that overrides
+  `node` does not change what the pattern runs.
+- A refused pattern throws the same error object each time it is used.
+- Messages say less at length. A parse error's message names up to 12 of the things it expected
+  and counts the rest (`error.expected` still lists them all); a long literal or label is shown
+  by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
+  bad template's "unclosed {" show the start of what was wrong, not all of it.
 
 ### Fixed
 
@@ -66,7 +76,7 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   steps; `matches`, `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did
   not, so a caller that bills for work could not. A meter the call could not add to is refused
   before the call runs.
-- `LIMITS`: the five numbers above.
+- `LIMITS`: the four numbers above.
 - `scripts/step-cost.mjs`: what a step costs, and what reading a pattern costs, on the hostile
   shapes the reviews found, on Bun and on Node.
 

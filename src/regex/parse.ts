@@ -81,7 +81,7 @@ const LONG_S = 0x17f
  * The longest regex source the translator reads. Translating is a FRONT END: it runs before any
  * pattern exists, so no step budget covers it, and it is kept linear and capped instead.
  */
-export const MAX_REGEX_SOURCE = 10_000
+export const MAX_REGEX_SOURCE = 100_000
 
 export function parseRegex(source: string, flagString: string): { ast: RNode; flags: Flags } {
   if (source.length > MAX_REGEX_SOURCE)

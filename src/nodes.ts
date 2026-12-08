@@ -99,7 +99,9 @@ export type Kind = Node['kind']
  * is first used, so one built from nodes directly is held to them too. Delimiters are counted
  * in UTF-16 code units, as `String.length` counts. Real ones are short (`"""`, `<!--`,
  * `<![CDATA[`, a PEM armour line of about 40); a longer marker is matched as text
- * (`pattern.text(open)…until(close)`), which is charged by its length.
+ * (`pattern.text(open)…until(close)`), which is charged by its length. A label has no limit: it
+ * is only ever shown, and what the engine shows is cut (see `said` in engine.ts). Every limit
+ * here is one the builder enforces too, so what the builder makes always reads back.
  */
 export const LIMITS = Object.freeze({
   /** A delimiter (a quote, an open, a close, an escape), in UTF-16 code units. */
@@ -108,8 +110,6 @@ export const LIMITS = Object.freeze({
   quotes: 8,
   /** A capture or column name, in UTF-16 code units. */
   name: 100,
-  /** A label read from JSON (what messages call a piece), in UTF-16 code units. */
-  label: 200,
   /** How deep a pattern may nest: the engine and every check recurse once a level. */
   depth: 200,
 })
@@ -150,10 +150,10 @@ export const KINDS: readonly Kind[] = [
  */
 /**
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
- * timed): widths worked out, nodes read by `admit`, nodes visited by the first-use checks, names
+ * timed): widths and heights worked out, nodes read by `admit`, nodes visited by the first-use checks, names
  * handled by the capture check, regex nodes translated.
  */
-export const counted = { widths: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
+export const counted = { widths: 0, heights: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
 
 const widthMemo = new WeakMap<Node, number | null>()
 export function fixedWidth(node: Node): number | null {
@@ -254,6 +254,7 @@ const heightMemo = new WeakMap<Node, number>()
 export function heightOf(node: Node): number {
   let h = heightMemo.get(node)
   if (h !== undefined) return h
+  counted.heights++
   h = 1
   for (const child of children(node)) h = Math.max(h, 1 + heightOf(child))
   heightMemo.set(node, h)

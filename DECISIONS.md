@@ -143,10 +143,13 @@ engine's matching loop and nothing else; two reviews of the first fix found the 
 each with the test or measurement that holds it:
 
 1. **One door.** Every pattern is read by `admit` (`admit.ts`): `fromJSON` and `new Pattern(node)`
-   both. It checks every field's type, the closed set of kinds and `LIMITS`, and builds the
-   pattern's nodes itself from what it read. The builder and the regex translator make their own
-   nodes, which are `adopt`ed (frozen and recorded, not re-read). So no field of the wrong type
-   reaches the engine. (`admission.test.ts`)
+   both. It checks every field's type, the closed set of kinds and `LIMITS`, reads each value
+   once, and builds the pattern's nodes itself from what it read. The builder and the regex
+   translator make their own nodes, which are `adopt`ed (frozen and recorded, not re-read) and
+   checked once more at first use. So no field of the wrong type reaches the engine. A limit is
+   only ever something the builder enforces too, so whatever the builder makes reads back from
+   its own JSON; a label has no limit, because it is only shown, and what is shown is cut.
+   (`admission.test.ts`)
 2. **Reading a pattern is linear, because no budget covers it.** An object used in several
    places is admitted once and a cycle is refused; every analysis of a node (`fixedWidth`,
    `capturing`, `heightOf`, the capture, skip, look-behind and limit checks) is worked out once
@@ -159,13 +162,15 @@ each with the test or measurement that holds it:
    character as it reads it and a loop over what the pattern lists charges each item (a test
    reads the engine and fails on a loop with no charge; a comment saying a loop is "charged
    elsewhere" has been wrong once, so prefer the charge); a hit owns its captures, so they are
-   added to in place and never copied per level.
+   added to in place and never copied per level. That last one changes no result and no step
+   count, so no test can see it: `scripts/step-cost.mjs` is what holds it.
 4. **A failed check builds nothing.** Its message is built once per node, bounded in length, and
    reused. (Counted in `limits.test.ts`.)
 5. **What a call builds besides the match is steps too.** A replacement's output is charged a
    step a character.
 6. **A front end is capped.** `fromRegex` runs before any pattern exists: it translates each
-   part once, and reads at most 10,000 characters and 200 levels.
+   part once, and reads at most 100,000 characters and 200 levels (a 100,000-character word list
+   translates in about 50 ms).
 
 `scripts/step-cost.mjs` measures the hostile shapes. On 2026-12-08, the worst step cost 10 times a
 plain one (22 to 29 ns): a 64-unit quote and escape on Node 22, a character set of 200,000 ranges

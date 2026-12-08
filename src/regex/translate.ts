@@ -239,11 +239,7 @@ class Translator {
           throw new RegexRefusal('capture-in-lookahead', n.at, `group ${n.name} captures inside a lookahead or lookbehind, which consumes nothing`, 'Capture outside the lookahead: pattern.ifFollowedBy(x).group(x).as(name)')
         if (inList)
           throw new RegexRefusal('capture-in-repetition', n.at, `group ${n.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
-        if (n.name.length > LIMITS.name)
-          throw new RegexRefusal('capture-name', n.at, `the group's name is ${n.name.length} characters, and a capture's name is at most ${LIMITS.name}`, 'Give the group a shorter name')
-        if (!isIdentifier(n.name))
-          throw new RegexRefusal('capture-name', n.at, `the group's name ${JSON.stringify(n.name)} is not one a capture can have (ASCII letters, digits, _ and $; never __proto__)`, 'Rename the group')
-        return { kind: 'capture', name: n.name, item: this.translate(n.item, k, inList, inLook) }
+        return capture(n, this.translate(n.item, k, inList, inLook))
       }
       case 'alt':
         return this.alternation(n, k, inList, inLook)
@@ -310,11 +306,11 @@ class Translator {
     const run: Node = rep.min === 1
       ? { kind: 'sequence', items: [c, { kind: 'until', item: stop }] }
       : { kind: 'until', item: stop }
-    const lazyPart = item.t === 'capture' ? { kind: 'capture', name: item.name, item: run } as Node : run
+    const lazyPart = item.t === 'capture' ? capture(item, run) : run
     if (rest.length === 0) {
       // Nothing after: the shortest run is the minimum.
       const min: Node = rep.min === 1 ? c : EMPTY
-      return item.t === 'capture' ? { kind: 'capture', name: item.name, item: min } : min
+      return item.t === 'capture' ? capture(item, min) : min
     }
     if (item.t === 'capture' && inList)
       throw new RegexRefusal('capture-in-repetition', item.at, `group ${item.name} is repeated, and a regex keeps only its LAST repetition`)
@@ -412,6 +408,18 @@ const canJoin = (a: Literal, b: Literal) =>
   !!a.caseless === !!b.caseless || (a.caseless ? uncased(b.text) : uncased(a.text))
 
 /** The same node without captures: for zero-width checks, which record nothing. */
+/**
+ * A capture for a regex group: the one place the translator makes one, so a name a capture
+ * cannot have is refused here, with a code, whichever way the group is translated.
+ */
+function capture(group: { name: string; at: number }, item: Node): Node {
+  if (group.name.length > LIMITS.name)
+    throw new RegexRefusal('capture-name', group.at, `the group's name is ${group.name.length} characters, and a capture's name is at most ${LIMITS.name}`, 'Give the group a shorter name')
+  if (!isIdentifier(group.name))
+    throw new RegexRefusal('capture-name', group.at, `the group's name ${JSON.stringify(group.name)} is not one a capture can have (ASCII letters, digits, _ and $; never __proto__)`, 'Rename the group')
+  return { kind: 'capture', name: group.name, item }
+}
+
 /** Once per node: a body inside nested lookarounds is stripped by each of them. */
 const stripped = new WeakMap<Node, Node>()
 function stripCaptures(n: Node): Node {

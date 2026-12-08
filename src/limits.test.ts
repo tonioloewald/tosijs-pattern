@@ -4,7 +4,7 @@
  * The engine's promise is that its cost is bounded by the caller's step budget. That holds only
  * if (1) nothing a pattern supplies can make ONE step arbitrarily expensive, (2) no scan runs
  * ahead of its charge, and (3) the caller can read what was spent, whichever operation ran and
- * however it ended. Each row here fails on 0.1.0.
+ * however it ended. Each row was written against a defect found in 0.1.0 or in a fix of it.
  */
 import { describe, expect, test } from 'bun:test'
 import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node } from './index'
@@ -159,7 +159,7 @@ describe('the caller can read what was spent', () => {
 
 describe('the limits are what the docs say, and cannot be moved', () => {
   test('the numbers', () => {
-    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100, label: 200, depth: 200 })
+    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100, depth: 200 })
     expect(Object.isFrozen(LIMITS)).toBe(true)
   })
   test('exactly at each limit is accepted, by the builder and by fromJSON', () => {

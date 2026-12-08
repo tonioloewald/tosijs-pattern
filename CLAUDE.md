@@ -53,7 +53,10 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
    set. Adding a kind means adding it in five places: `nodes.ts` (the type, `KINDS`, and
    `children()`, `capturing()` and `widthOf()`, which every check reads a node through), the
    engine, `describe.ts`, `admit.ts`'s validator, and `code.ts` (`toCode`), plus a chain method in
-   `pattern.ts`. `fromJSON` must refuse anything else, with the path to it.
+   `pattern.ts`. `fromJSON` must refuse anything else, with the path to it. A kind that HOLDS
+   another node also needs a decision in three switches whose default is silent: what its
+   captures mean (`capturesIn` in `pattern.ts`), whether a skip may be inside it (`checkSkips`),
+   and `strip()` in `regex/translate.ts`.
 4. **No backtracking; cost is visible and bounded.** Repetition is possessive, `oneOf` is
    ordered, and every call has a step budget. Performance claims are tested by COUNTING WORK
    (steps), never by timing, which is flaky under load and cannot tell linear from quadratic.
@@ -66,7 +69,7 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
 ## Commands
 
 ```sh
-bun test                                   # the suite (294 tests)
+bun test                                   # the suite (310 tests)
 bun scripts/step-cost.mjs --node           # what a step and reading a pattern cost on hostile shapes
                                            #   (a lane, not a test; --node needs `bun run build:lib`)
 bunx tsc --noEmit                          # typecheck
@@ -126,7 +129,7 @@ Built and verified:
 - **Look-behind (2026-12-05, #3766)**: `ifPrecededBy`/`ifNotPrecededBy`/`wordBoundary()`. Fixed
   length only, refused otherwise at every entry point, so a check costs a constant of the
   pattern and searches stay linear (DECISIONS.md; work-counting tests, mutation-checked).
-- 294 tests. A guard test fails if a node kind is missing from the engine, `describe`,
+- 310 tests. A guard test fails if a node kind is missing from the engine, `describe`,
   `fromJSON` or `toCode`; every `toCode()` output is run and must rebuild the same pattern (and,
   for `fromRegex` output, agree with the regex). The semantics tests were mutation-checked: making repetition give back, or `oneOf`
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a
