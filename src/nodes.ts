@@ -154,18 +154,21 @@ export const KINDS: readonly Kind[] = [
  * too, so nothing inside a look-behind can scan the text without bound.
  */
 /**
- * What the library has worked out about a node, kept ON the node in a hidden property (a
- * symbol key, not enumerable: JSON, spread and comparison do not see it).
+ * What the library has worked out about a node, kept ON the node in a PRIVATE FIELD.
  *
- * It was kept in weak tables keyed by node. On V8 those slow down sharply once they hold a few
- * million keys, and the tables were shared by every pattern in the process: a hundred large
- * patterns made every later one slow to read. A record on the node costs nothing to find and
- * goes when the node goes.
+ * Nothing outside this module can see the field, read it, write it or copy it: it is not a
+ * property (reflection does not list it, a proxy does not forward it, a prototype does not pass
+ * it on), and only the class below can name it. Two earlier homes for this record were wrong:
+ *
+ * - Weak tables keyed by node. On V8 those slow sharply past a few million keys, and they were
+ *   shared by every pattern in the process: a hundred large patterns made each later one slow.
+ * - A property under a symbol. `Object.getOwnPropertySymbols` hands the symbol to anyone who
+ *   holds a node, so a caller could mark an object of its own as already checked, or change
+ *   what the library believed about a real node (its width, its size, its table).
+ *
+ * A field costs nothing to find and goes when the node goes.
  */
-const META = Symbol('tosijs-pattern')
 export interface Meta {
-  /** The node this record is for: the same property copied onto another object, or seen through a proxy, is not it. */
-  readonly self: object
   /** Made or validated by this library, and frozen. */
   sealed?: true
   height?: number
@@ -178,32 +181,53 @@ export interface Meta {
   skipsFirst?: true
   skipsLater?: true
   lookBehinds?: true
-  limits?: true
   messages?: Map<string | number, string>
   stripped?: Node
   /** A long character class as one flat table (see `rangeTable`). */
   table?: Uint32Array
 }
-/** For a node frozen before it had a record. The library's own nodes get theirs as they are made. */
-const strays = new WeakMap<object, Meta>()
 
-/** The record for `node`, made on first asking. */
+/** A constructor that returns the object it is given, so a class extending it can put a field on that object. */
+const Given = function (o: object) {
+  return o
+} as unknown as new (o: object) => object
+
+/**
+ * A private slot on objects: `put` a value on one, and only whoever holds what this returns can
+ * `get` it back. Each call makes a slot of its own.
+ */
+export function slot<T>(): { put(o: object, value: T): void; has(o: object): boolean; get(o: object): T | undefined } {
+  class Slot extends Given {
+    #value!: T
+    constructor(o: object, value: T) {
+      super(o) // `this` is now `o`
+      this.#value = value
+    }
+    static has(o: object): boolean {
+      return #value in o
+    }
+    static get(o: object): T | undefined {
+      return #value in o ? (o as Slot).#value : undefined
+    }
+  }
+  return { put: (o, value) => void new Slot(o, value), has: Slot.has, get: Slot.get }
+}
+const record = slot<Meta>()
+
+/**
+ * The record for `node`, made on first asking. Only ever called on a node this library built
+ * (the validator's, the translator's, a constant): a caller's object is never marked.
+ */
 export function metaOf(node: Node): Meta {
-  const own = (node as { [META]?: Meta })[META]
-  if (own !== undefined && own.self === node) return own
-  let m = strays.get(node)
-  if (m) return m
-  m = { self: node }
-  if (Object.isExtensible(node)) Object.defineProperty(node, META, { value: m })
-  else strays.set(node, m)
+  let m = record.get(node)
+  if (m === undefined) record.put(node, (m = {}))
   return m
 }
 
 /** The record of a node this library sealed, or undefined: asking does not make one. */
 export function sealedMeta(x: unknown): Meta | undefined {
   if (typeof x !== 'object' || x === null) return undefined
-  const own = (x as { [META]?: Meta })[META]
-  const m = own !== undefined && own.self === x ? own : strays.get(x)
+  const m = record.get(x)
   return m?.sealed ? m : undefined
 }
 

@@ -16,7 +16,7 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
-import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from './nodes'
+import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot } from './nodes'
 import { admitAll, adopt, sequenceOf } from './admit'
 import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
@@ -85,12 +85,13 @@ export { PatternError, PatternBudgetError }
 
 
 /**
- * Whether `x` is a pattern this module made, and its node: recorded by the constructor, in a
- * table only this module holds. `instanceof` and the public `node` getter can be imitated (an
+ * Whether `x` is a pattern this module made, and its node: told by a private slot the
+ * constructor fills (`slot` in nodes.ts), which only this module can read. `instanceof` and the public `node` getter can be imitated (an
  * object with the prototype and a `node` of its own; a subclass that overrides the getter), and
- * what `toNode` returns goes into a pattern unread.
+ * what `toNode` returns goes into a pattern. (A table of patterns did this before; V8's weak
+ * tables slow down past a couple of million live keys.)
  */
-const made = new WeakMap<object, Node | null>()
+const made = slot<Node | null>()
 const isPattern = (x: unknown): x is Pattern => typeof x === 'object' && x !== null && made.has(x)
 const nodeOf = (p: Pattern): Node | null => made.get(p) ?? null
 
@@ -190,7 +191,7 @@ export class Pattern {
       throw new PatternError(
         `a pattern written out is at most ${LIMITS.size} nodes, and this one is ${sizeOf(this.#node) >= Number.MAX_SAFE_INTEGER ? 'far more' : sizeOf(this.#node)} (a piece used in two places counts twice)`
       )
-    made.set(this, this.#node)
+    made.put(this, this.#node)
     Object.freeze(this)
   }
 

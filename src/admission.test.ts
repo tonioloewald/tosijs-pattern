@@ -401,35 +401,58 @@ describe('a pattern written out is bounded, and what is known about a node is ke
 
   // The records were in tables keyed by node. V8's weak tables slow sharply past a few million
   // keys, and the tables were the whole process's: a hundred large patterns slowed every later one.
-  test('no table is keyed by node', () => {
+  test('the library keeps no weak table', () => {
     const src = join(import.meta.dir)
     const files = [...readdirSync(src).map((f) => join(src, f)), ...readdirSync(join(src, 'regex')).map((f) => join(src, 'regex', f))].filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    expect(files.length).toBeGreaterThan(10)
     const tables = files.flatMap((f) =>
       readFileSync(f, 'utf8')
         .split('\n')
-        .filter((line) => /new Weak(Map|Set)/.test(line))
-        .map((line) => `${f.slice(src.length + 1)}: ${line.trim().split(' ').slice(0, 2).join(' ')}`)
+        .filter((line) => /\bnew\s+Weak(Map|Set|Ref)\b/.test(line))
+        .map((line) => `${f.slice(src.length + 1)}: ${line.trim()}`)
     )
-    // `strays`: only a node frozen before it had a record (none of the library's own are).
-    // `made`: one entry per Pattern object, not per node.
-    expect(tables.sort()).toEqual(['nodes.ts: const strays', 'pattern.ts: const made'])
+    expect(tables).toEqual([])
   })
 
-  test('a node’s record is on the node, unseen, and cannot be borrowed', () => {
+  // Then the record was a property under a symbol, which reflection hands to anyone holding a
+  // node: a caller could mark its own object as checked, or change what the library believed
+  // about a real node (its width, its size, its table). Now it is a private field.
+  test('nothing a caller can reach says a node was checked, or what was worked out about it', () => {
+    const every = (node: Node, seen = new Set<Node>()): Node[] => (seen.has(node) ? [] : (seen.add(node), [node, ...children(node).flatMap((c) => every(c, seen))]))
+    const p = pattern.wordBoundary().digits().as('n').charIn('acegikmoqsuwy02468ACEGIKMOQSUWY~').columns(['a', 'b'], { separatedBy: ',' }).ifPrecededBy('x')
+    p.find('x12')
+    const nodes = every(p.node)
+    expect(nodes.length).toBeGreaterThan(12)
+    for (const node of nodes) {
+      const keys = Reflect.ownKeys(node)
+      expect(keys.every((k) => typeof k === 'string')).toBe(true)
+      expect(keys).toEqual(Object.keys(node))
+      for (const k of keys) expect(typeof (node as unknown as Record<string, unknown>)[k as string] === 'function').toBe(false)
+    }
+    expect(Reflect.ownKeys(p)).toEqual(['steps'])
     const real = pattern.digits().as('n').node
-    expect(Object.keys(real)).toEqual(['kind', 'name', 'item'])
     expect(JSON.parse(JSON.stringify(real))).toEqual(real)
-    expect({ ...real }).toEqual(real)
-    const [key] = Object.getOwnPropertySymbols(real)
-    expect(typeof key).toBe('symbol')
-    // the same record on another object does not make that object one of the library's
-    const forged = Object.defineProperty({ kind: 'literal', text: { length: -10 } }, key!, { value: (real as unknown as Record<symbol, unknown>)[key!] })
-    expect(() => new Pattern(forged as unknown as Node)).toThrow(/\$\.text/)
-    // nor does seeing a real node through a proxy: it is read like anything else
-    const seen = work(() => expect(new Pattern(new Proxy(real, {})).toJSON()).toEqual(real))
-    expect(seen.nodesRead).toBeGreaterThan(0)
-    // a real node is taken as it is
+    // a real node is taken as it is; anything else, however like one, is read
     expect(work(() => new Pattern(real)).nodesRead).toBe(0)
+    const askedFor: PropertyKey[] = []
+    const through = new Proxy(real, { get: (t, k, r) => (askedFor.push(k), Reflect.get(t, k, r)), has: (t, k) => (askedFor.push(k), Reflect.has(t, k)), getOwnPropertyDescriptor: (t, k) => (askedFor.push(k), Reflect.getOwnPropertyDescriptor(t, k)) })
+    expect(work(() => expect(new Pattern(through).toJSON()).toEqual(real)).nodesRead).toBeGreaterThan(0)
+    expect(askedFor.every((k) => typeof k === 'string')).toBe(true) // the library asks a caller's object for no key of its own
+    const heir = Object.create(real) as Node // its fields are its prototype's: read like any object, not taken as the node
+    expect(work(() => expect(new Pattern(heir).toJSON()).toEqual(real)).nodesRead).toBeGreaterThan(0)
+    // an unread node cannot be passed off as checked: every way of dressing it is read, and refused
+    const forged = (): Record<string | symbol, unknown> => ({ kind: 'literal', text: { length: -10 } })
+    const dressed = [
+      forged(),
+      Object.assign(forged(), { sealed: true, height: 1, size: 1 }),
+      Object.setPrototypeOf(forged(), real),
+      new Proxy(forged(), { has: () => true, get: (t, k, r) => (typeof k === 'symbol' ? { self: t, sealed: true, height: 1, size: 1 } : Reflect.get(t, k, r)) }),
+    ]
+    for (const symbol of Object.getOwnPropertySymbols(real)) dressed.push(Object.assign(forged(), { [symbol]: (real as unknown as Record<symbol, unknown>)[symbol] }))
+    for (const d of dressed) {
+      expect(() => new Pattern(d as unknown as Node)).toThrow(/\$\.text/)
+      expect(() => fromJSON({ kind: 'sequence', items: [d, { kind: 'anyChar' }] })).toThrow(/\$\.items\[0\]\.text/)
+    }
   })
 
   test('a list is read in one pass, and a bad item stops it', () => {
