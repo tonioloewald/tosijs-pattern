@@ -19,7 +19,7 @@ import type { Node, Ranges } from './nodes'
 import { capturing, children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot, textOf } from './nodes'
 import { admitAll, adopt, sequenceOf } from './admit'
 import { PatternError } from './error'
-import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
+import { normalize, parseRangeString, WHITESPACE, isIdentifier, MAX_RANGE_STRING } from './chars'
 import {
   context,
   match,
@@ -851,11 +851,7 @@ function replace(input: string, matches: Match[], replacement: string | ((m: Mat
         if ('unclosed' in part)
           throw new PatternError(`replacement: unclosed { in ${JSON.stringify(replacement.length > 60 ? `${replacement.slice(0, 60)}…` : replacement)}`)
         if (!Object.hasOwn(m.texts, part.name))
-          throw new PatternError(
-            `replacement names {${part.name}}, but the pattern captures ${
-              Object.keys(m.captures).map((k) => `{${k}}`).join(', ') || 'nothing'
-            }`
-          )
+          throw new PatternError(`replacement names {${shown(part.name).slice(1, -1)}}, but the pattern captures ${someOf(Object.keys(m.captures))}`)
         const text = m.texts[part.name]!
         charge(ctx, 1 + text.length)
         out.push(text)
@@ -1063,16 +1059,16 @@ function amount(where: string, min?: number, max?: number): [number, number | nu
 
 const repeatNode = (item: Node, min: number, max: number | null): Node => ({ kind: 'repeat', item, min, max })
 
+/** The first few of a pattern's capture names, for a message: `{a}, {b}, and 98 more`. */
+function someOf(names: string[]): string {
+  if (!names.length) return 'nothing'
+  const few = names.slice(0, 8).map((k) => `{${k}}`).join(', ')
+  return names.length > 8 ? `${few}, and ${names.length - 8} more` : few
+}
+
 /** A value in a message, by its start: a message never carries the whole of what it was given. */
 const shown = (v: unknown): string => (typeof v === 'string' ? JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v) : v === null ? 'null' : typeof v)
 
-/**
- * The longest range string read. Reading one makes a range for every character before they are
- * merged, about 270 bytes a character, so a long one is refused before it is read (sixteen
- * million characters took two seconds and 3 GB to be refused). A set that really has more ranges
- * than this can be given as a node.
- */
-const MAX_RANGE_STRING = 100_000
 
 function charsNode(spec: string, negated: boolean, where: string): Node {
   if (typeof spec !== 'string' || !spec) throw new PatternError(`${where}: give it at least one character`)

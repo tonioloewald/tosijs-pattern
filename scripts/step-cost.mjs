@@ -48,6 +48,7 @@ const HELD = {
     lib.fromJSON(node).find('x', { maxSteps: 10 })
   },
   'toCode of a literal of 4,000,000 apostrophes': (lib) => lib.pattern.text("'".repeat(4_000_000)).toCode().length,
+  'toCode of a class with a 4,000,000-character label that looks like a range string': (lib) => lib.fromJSON({ kind: 'chars', ranges: [[97, 98]], label: 'one of ' + 'ab'.repeat(2_000_000) }).toCode().length,
   '20,000 captures under 190 captures, read and used once': (lib) => {
     let node = { kind: 'sequence', items: Array.from({ length: 20_000 }, (_, i) => ({ kind: 'capture', name: 'c' + i, item: { kind: 'anyChar' } })) }
     for (let i = 0; i < 190; i++) node = { kind: 'capture', name: 'w' + i, item: node }
@@ -195,6 +196,13 @@ async function measure(entry) {
       for (const text of [p.toCode(), p.describe()]) for (let i = 0; i < text.length; i += 4096) sum += text.charCodeAt(i)
       return sum
     }),
+    // A buffer made for every string that needed an escape: 4.7 s on Bun for this.
+    run('toCode of 999,990 quoted pieces whose quote and escape each need an escape', () => {
+      const node = { kind: 'sequence', items: Array.from({ length: 999_990 }, () => ({ kind: 'quoted', quote: "'", escape: '\\' })) }
+      return fromJSON(node).toCode().length
+    }),
+    // toCode read a class's label as a range string, whatever its length: 1.7 s and 3 GB.
+    run('toCode of a class with a 15,900,000-character label that looks like a range string', () => fromJSON({ kind: 'chars', ranges: [[97, 98]], label: 'one of ' + 'ab'.repeat(7_950_000) }).toCode().length),
     // toCode wrote the whole inside of every label as JSON, three times: over half a minute.
     run('toCode of 199 labels around 900,000 nodes', () => {
       let node = { kind: 'sequence', items: Array.from({ length: 900_000 }, () => ({ kind: 'anyChar' })) }

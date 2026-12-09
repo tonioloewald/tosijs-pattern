@@ -681,6 +681,15 @@ describe('the limits are exact, and the door says what it will not take', () => 
       expect(e).toBeInstanceOf(PatternError)
       expect(e.message.length).toBeLessThan(700)
     }
+    // a replacement that names a capture the pattern has not: the name by its start, a few of the captures
+    const manyCaptures = fromJSON({ kind: 'sequence', items: Array.from({ length: 2_000 }, (_, i) => ({ kind: 'capture', name: `${'n'.repeat(90)}${i}`, item: { kind: 'anyChar' } })) })
+    const unknown = refusal(() => manyCaptures.replaceAll('x'.repeat(2_000), '{zz}')) as Error
+    expect(unknown).toBeInstanceOf(PatternError)
+    expect(unknown.message).toMatch(/^replacement names \{zz\}, but the pattern captures \{n+0\}, \{n+1\}, .*, and 1992 more$/)
+    expect(unknown.message.length).toBeLessThan(900)
+    expect((refusal(() => manyCaptures.replaceAll('x'.repeat(2_000), `{${'z'.repeat(1_000_000)}}`)) as Error).message.length).toBeLessThan(900)
+    expect((refusal(() => pattern.digit().as('d').replaceAll('1', '{e}')) as Error).message).toBe('replacement names {e}, but the pattern captures {d}')
+    expect((refusal(() => pattern.digit().replaceAll('1', '{e}')) as Error).message).toBe('replacement names {e}, but the pattern captures nothing')
     // a range string is read up to 100,000 characters, and not past it
     expect(pattern.charIn('a'.repeat(100_000)).matches('a')).toBe(true)
     expect(() => pattern.charsNotIn('ab'.repeat(50_001))).toThrow(/charsNotIn\(\): a range string of 100002 characters, and one is at most 100000/)
@@ -908,6 +917,39 @@ describe('the text a pattern writes out is bounded, as its nodes are', () => {
     expect((new Function('pattern', `return ${nearly.toCode()}`)(pattern) as Pattern).toJSON()).toEqual(nearly.toJSON())
     const fewer = pattern.oneOf('\r\n', '\n').describedAs('a line break')
     expect(fewer.toCode()).not.toBe('pattern.lineBreak()')
+  })
+
+  // toCode() reads a class's label as a range string when it looks like one ("one of a-z"), to
+  // write the author's own spelling. A label is anyone's text, up to the text limit: sixteen
+  // megabytes of it took 1.7 s and 3 GB, the cost the builder's own limit was put there to stop.
+  test('toCode() reads a label as a range string only if it is short enough to be one', () => {
+    const ranges = [[97, 98]]
+    const long = fromJSON({ kind: 'chars', ranges, label: `one of ${'ab'.repeat(60_000)}` })
+    const negated = fromJSON({ kind: 'chars', ranges, negated: true, label: `anything but ${'ab'.repeat(60_000)}` })
+    const reading = work(() => expect([long.toCode(), negated.toCode()]).toEqual(["pattern.charIn('ab')", "pattern.charNotIn('ab')"]))
+    expect(reading.rangeStringsRead).toBe(0)
+    // one that is short enough is still the author's spelling
+    const own = fromJSON({ kind: 'chars', ranges: [[48, 57], [97, 102]], label: 'one of a-f0-9' })
+    expect(own.toCode()).toBe("pattern.charIn('a-f0-9')")
+    const atLimit = fromJSON({ kind: 'chars', ranges, label: `one of ${'ab'.repeat(50_000)}` })
+    expect(work(() => expect(atLimit.toCode()).toBe(`pattern.charIn('${'ab'.repeat(50_000)}')`)).rangeStringsRead).toBe(100_000)
+    // and the builder's own classes come back as they were written
+    expect(pattern.charIn('x-za-c').charsNotIn('0-9').toCode()).toBe("pattern.charIn('x-za-c').charsNotIn('0-9')")
+  })
+
+  // The buffer that text is escaped into was made anew for every string: a million one-character
+  // strings that each needed an escape took five seconds to write where they had taken a third of one.
+  test('quoting many short strings makes no buffer for each', () => {
+    quote("'") // the one buffer, if this is the first string that needed it
+    const many = work(() => {
+      for (let i = 0; i < 5_000; i++) if (quote(i % 2 ? "'" : '\n') !== (i % 2 ? "'\\''" : "'\\n'")) throw new Error('wrong')
+    })
+    expect(many.buffers).toBe(0)
+    // and a string written after a long one is not left with what the long one put there
+    const long = "'".repeat(20_000)
+    expect(quote(long)).toBe(`'${"\\'".repeat(20_000)}'`)
+    expect(quote("a'b")).toBe("'a\\'b'")
+    expect(quote('\u0001')).toBe("'\\u0001'")
   })
 
   // A quoted string was built a character at a time. The same string, from slices.

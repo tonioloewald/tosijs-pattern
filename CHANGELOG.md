@@ -87,7 +87,11 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   `node` does not change what the pattern runs.
 - **A range string is at most 100,000 characters** (`charIn`, `charsIn`, `charNotIn`,
   `charsNotIn`). A longer one is refused before it is read; it took 270 bytes a character to
-  read, and a set with more ranges than that can be given as a node.
+  read, and a set with more ranges than that can be given as a node. `toCode()` holds to the
+  same number: it writes a class with the spelling in its label (`one of a-f0-9`) only when
+  the label is short enough to be a range string, and from the ranges otherwise (it read any
+  label, so a class with a sixteen-megabyte label took 1.7 s and 3 GB to write as code, in
+  0.1.0 as well).
 - A refused pattern throws the same error object each time it is used.
 - **The engine it needs** is now stated: Node 16.9, Chrome 93, Firefox 92 or Safari 15.4, for
   `Object.hasOwn`, `Array.prototype.at` and `#field in object`. 0.1.0 used the first two as
@@ -98,7 +102,8 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
   bad template's "unclosed {" show the start of what was wrong, not all of it; `as()` and
-  `columns()` show the start of a bad name; a look-behind refusal and a missing column
+  `columns()` show the start of a bad name; a replacement that names a capture the pattern
+  has not shows the start of the name and the first eight captures, and counts the rest; a look-behind refusal and a missing column
   separator describe a piece only if it is small (64 nodes and 2,000 characters of text), cut
   at 300 characters, and name a larger one by its kind ("and oneOf varies", "sequence before
   b").

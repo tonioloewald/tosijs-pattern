@@ -2,7 +2,7 @@
  * Character sets as sorted code-point ranges. No RegExp anywhere in this library: a set is
  * data, and membership is a binary search.
  */
-import type { Ranges } from './nodes'
+import { counted, type Ranges } from './nodes'
 
 /** Merge overlapping or adjacent ranges and sort them. */
 export function normalize(ranges: Ranges): Ranges {
@@ -23,7 +23,17 @@ export function normalize(ranges: Ranges): Ranges {
  * a `-` first or last is itself. `\` makes the next character literal (`'\\-'`). There are no
  * other escapes and no classes: name the set you want (`digit`, `whitespace`) instead.
  */
+/**
+ * The longest range string read. Reading one makes a range for every character before they are
+ * merged, about 270 bytes a character, so a long one is refused (by the builder) or not tried
+ * (by `toCode()`, which reads a label that looks like one) before it is read: sixteen million
+ * characters took two seconds and 3 GB. A set that really has more ranges than this can be
+ * given as a node.
+ */
+export const MAX_RANGE_STRING = 100_000
+
 export function parseRangeString(spec: string): Ranges {
+  counted.rangeStringsRead += spec.length
   const cps: number[] = []
   const literal: boolean[] = []
   for (let i = 0; i < spec.length; ) {

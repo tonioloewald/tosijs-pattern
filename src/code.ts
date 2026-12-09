@@ -9,7 +9,7 @@
  * Running the code gives the same pattern (a test holds every case to that).
  */
 import { counted, glue, type Node, type Ranges } from './nodes'
-import { sameRanges, parseRangeString } from './chars'
+import { MAX_RANGE_STRING, sameRanges, parseRangeString } from './chars'
 
 type Named = 'digit' | 'hexDigit' | 'letter' | 'lowercaseLetter' | 'uppercaseLetter' | 'wordChar' | 'whitespace' | 'blank' | 'anyChar' | 'lineBreak'
 
@@ -174,6 +174,7 @@ function same(a: unknown, b: unknown): boolean {
 const HEX = '0123456789abcdef'
 /** How many code units are gathered before they are made into a string. */
 const CHUNK = 8192
+let scratch: Uint16Array | undefined
 /** A run of ordinary characters this long is taken as a slice of the text, not unit by unit. */
 const LONG_RUN = 256
 
@@ -191,7 +192,9 @@ export function quote(s: string): string {
   for (let i = 0; i < s.length && first < 0; i++) if (escapes(s, i)) first = i
   if (first < 0) return "'" + s + "'"
   const parts: string[] = ["'"]
-  const buffer = new Uint16Array(CHUNK)
+  // One buffer for every call (a call runs no code but its own, so two are never in it at once):
+  // a new one for each string made a million short strings several times slower than before.
+  const buffer = (scratch ??= (counted.buffers++, new Uint16Array(CHUNK)))
   let used = 0
   const flush = () => {
     if (used) parts.push(String.fromCharCode.apply(null, buffer.subarray(0, used) as unknown as number[]))
@@ -247,7 +250,9 @@ function escapes(s: string, i: number): boolean {
 /** The author's own range string, when the label kept it (`one of a-f0-9`), else one built from the ranges. */
 function specOf(n: Extract<Node, { kind: 'chars' }>): string {
   const prefix = n.negated ? 'anything but ' : 'one of '
-  if (n.label?.startsWith(prefix)) {
+  // The label is anyone's text, up to the text limit: only one short enough to be a range
+  // string is read as one.
+  if (n.label && n.label.length - prefix.length <= MAX_RANGE_STRING && n.label.startsWith(prefix)) {
     const own = n.label.slice(prefix.length)
     if (own && sameRanges(parseRangeString(own), n.ranges)) return own
   }

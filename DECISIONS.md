@@ -213,7 +213,9 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
 6. **A failed check builds nothing, and a message never carries the whole of what it is
    about.** A failure's message is built once per node, bounded in length, and reused; a piece
    is described only when it is small (64 nodes and 2,000 characters of text, written out), cut
-   at 300 characters, and named by its kind otherwise; a bad name is shown by its start. (One
+   at 300 characters, and named by its kind otherwise; a bad name is shown by its start, and a
+   list of the pattern's captures by its first eight. (What can still be long is a refusal's
+   PATH from `fromJSON`: 200 levels of it is two to three thousand characters.) (One
    literal of fifteen million characters in a look-behind made a refusal ninety million
    characters long.) (Counted in `limits.test.ts`.) A failed `parse` finds its line and column
    in one pass at about a nanosecond a character.
@@ -224,7 +226,10 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
    concatenation, not `join`, which copied a long piece once for every level above it (three
    seconds for the most text a pattern may hold, 198 levels down). A quoted string is written
    into a buffer and made into strings a chunk at a time: a list entry and a small string for
-   every escaped character was 1.4 GB for sixteen million apostrophes.
+   every escaped character was 1.4 GB for sixteen million apostrophes. (One buffer for the
+   module: one for each string made a million short strings five times slower than before.)
+   `toCode()` reads a class's label as a range string, to write the author's spelling, only if
+   it is short enough to be one: the builder's limit on range strings, kept here too.
 7. **What a call builds besides the match is steps too.** A replacement's output is charged a
    step a character. The replacement is a string or a function: anything else with a `length`
    ran the count backwards.
