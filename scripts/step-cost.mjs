@@ -22,6 +22,25 @@ import { spawnSync } from 'node:child_process'
 const CEILING = 40
 /** Reading the last patterns of a long run may take this many times what the first ones took. */
 const CHURN = 4
+/** Node's heap limit, in MB, for the regexes that made the translator hold the most. */
+const SMALL_HEAP = 64
+
+/**
+ * Regexes that made `fromRegex` HOLD a great deal at once: what may come next is kept for every
+ * position of a sequence, and was a copy of a large set at each (160 to 310 MB, so a process
+ * with a small heap was killed, with no error to catch). Each runs in a Node of its own with a
+ * small heap; the lane fails if one does not finish.
+ */
+const apartFrom = (n, offset = 0) => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + (i + offset) * 2))
+const HELD = {
+  '1,900 lookaheads before a class of 2,000 characters': () => '(?=.)'.repeat(1_900) + `[${apartFrom(2_000).join('')}]`,
+  '80 lookaheads before a class of 48,000 characters': () => '(?=.)'.repeat(80) + `[${apartFrom(48_000).join('')}]`,
+  '2,000 optional items whose first characters all differ': () => apartFrom(2_000).map((c) => c + '?').join('') + 'x',
+  '100 optional items before 20,000 options': () => apartFrom(100, 30_000).map((c) => c + '?').join('') + `(?:${apartFrom(20_000).join('|')})x`,
+  '1,400 lookaheads that each take one character from a class of 2,500': () => apartFrom(1_400).map((c) => `(?=[^${c}])`).join('') + `[${apartFrom(2_500).join('')}]`,
+  '900 optional items, each before a lookahead that narrows a class of 1,500': () => apartFrom(900).map((c, i) => `${c}?(?=[^${apartFrom(1, i + 5_000)[0]}])`).join('') + `[${apartFrom(1_500, 5_000).join('')}]`,
+  '49,990 options in order': () => `(?:${Array.from({ length: 49_990 }, (_, i) => String.fromCharCode(0x4e00 + (i % 20_000))).join('|')})`,
+}
 /** Reading and first-use checking a pattern may take this long before the lane fails. */
 const ADMISSION_MS = 2_000
 
@@ -213,7 +232,19 @@ function report(r) {
   return ok
 }
 
-if (process.argv.includes('--json')) {
+if (process.argv.includes('--held')) {
+  // one regex, in a Node with a small heap, started by the run below
+  const { fromRegex } = await import(join(root, 'dist', 'index.js'))
+  const t = performance.now()
+  let outcome = 'translated'
+  try {
+    fromRegex(HELD[process.argv[process.argv.indexOf('--held') + 1]]())
+  } catch (e) {
+    if (typeof e.code !== 'string') throw e
+    outcome = `refused (${e.code})`
+  }
+  console.log(JSON.stringify({ outcome, ms: performance.now() - t, heap: process.memoryUsage().heapUsed / 1e6 }))
+} else if (process.argv.includes('--json')) {
   // the Node half, started by the run below: measure against dist/ and hand the rows back
   console.log(JSON.stringify(await measure(join(root, 'dist', 'index.js'))))
 } else {
@@ -229,6 +260,17 @@ if (process.argv.includes('--json')) {
       process.exit(2)
     }
     ok = report(JSON.parse(node.stdout.trim().split('\n').pop())) && ok
+    console.log(`Node, each regex in a process with a ${SMALL_HEAP} MB heap: what fromRegex holds`)
+    for (const name of Object.keys(HELD)) {
+      const held = spawnSync('node', [`--max-old-space-size=${SMALL_HEAP}`, fileURLToPath(import.meta.url), '--held', name], { encoding: 'utf8', maxBuffer: 1 << 24 })
+      if (held.status !== 0) {
+        ok = false
+        console.log(`  ${name.padEnd(74)} DID NOT FINISH: ${/FATAL ERROR[^\n]*/.exec(held.stderr + held.stdout)?.[0] ?? `exit ${held.status}`}`)
+        continue
+      }
+      const row = JSON.parse(held.stdout.trim().split('\n').pop())
+      console.log(`  ${name.padEnd(74)} ${row.ms.toFixed(0).padStart(6)} ms  ${row.heap.toFixed(0).padStart(4)} MB in use after  ${row.outcome}`)
+    }
   }
   process.exit(ok ? 0 : 1)
 }

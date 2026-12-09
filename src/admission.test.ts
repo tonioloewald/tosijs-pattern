@@ -16,9 +16,9 @@ import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError
 import { readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { children, counted, fixedWidth, metaOf, sizeOf } from './nodes'
-import { inRanges, inTable, intersect, meet, rangeTable, TABLE_FROM } from './chars'
+import { inRanges, inTable, intersect, meet, rangeTable, TABLE_FROM, union } from './chars'
 import { MAX_REGEX_SOURCE, MAX_TRANSLATION_WORK, budget } from './regex/parse'
-import { firstOverlaps } from './regex/translate'
+import { cross, firstOverlaps, kept, unite } from './regex/translate'
 import { admitAll, sequenceOf } from './admit'
 
 /** `wrap` applied `n` times around `inner`. */
@@ -686,6 +686,38 @@ describe('the regex translator’s sweep for options that collide', () => {
     expect(said('(?:b|[a-c]|[a-c])x')).toEqual(['1', '2', 'b'])
   })
 
+  // What may come next is kept for every position of a sequence. With a copy of a large set at
+  // each, 1,900 lookaheads before a class of 2,000 characters held 300 MB, and a Node with a
+  // small heap was killed inside fromRegex. The translator's own union and intersection give
+  // the same sets as the general ones and reuse every range that comes through unchanged.
+  test('the translator’s set operations answer as the general ones do, and copy only what changes', () => {
+    const frozen = (set: [number, number][]) => Object.freeze(set.map((r) => Object.freeze(r))) as unknown as [number, number][]
+    for (let a = 0; a < 64; a++)
+      for (let b = 0; b < 64; b++) {
+        const x = frozen(subset(a, 6)) // frozen: neither operation may write to what it is given
+        const y = frozen(subset(b, 6))
+        expect(unite(x, y)).toEqual(union(x, y))
+        expect(cross(x, y)).toEqual(intersect(x, y))
+      }
+    const many = Array.from({ length: 2_000 }, (_, i): [number, number] => [i * 10, i * 10 + 3])
+    const shared = (made: [number, number][], from: [number, number][]) => made.filter((r) => from.includes(r)).length
+    // one more range: every other range is the one it was
+    const plusOne = unite(many, [[5, 6]])
+    expect([plusOne.length, shared(plusOne, many)]).toEqual([2_001, 2_000])
+    // a range that joins two: those two are replaced, the rest are the ones they were
+    const joined = unite(many, [[4, 9]])
+    expect([joined.length, shared(joined, many)]).toEqual([1_999, 1_998])
+    // one character taken out of the middle of a range: its two halves are new, the rest are not
+    const without = cross(many, [[0, 11], [13, 0x10ffff]])
+    expect([without.length, shared(without, many)]).toEqual([2_001, 1_999])
+    // and a result that IS one of its operands is that operand, not a copy of it
+    expect(kept(unite(many, [[0, 3]]), many, [[0, 3]])).toBe(many)
+    expect(kept(cross(many, [[0, 0x10ffff]]), many, [[0, 0x10ffff]])).toBe(many)
+    const other = unite(many, [[5, 6]])
+    expect(kept(other, many, [[5, 6]])).toBe(other)
+    expect(many.every((r, i) => r[0] === i * 10 && r[1] === i * 10 + 3)).toBe(true)
+  })
+
   test('`meet` is `intersect`, for sets of very different sizes too', () => {
     for (let a = 0; a < 64; a++) for (let b = 0; b < 64; b++) expect(meet(subset(a, 6), subset(b, 6))).toEqual(intersect(subset(a, 6), subset(b, 6)))
     const many = Array.from({ length: 5_000 }, (_, i): [number, number] => [i * 4, i * 4 + 1])
@@ -1026,6 +1058,32 @@ describe('translating a regex is a front end: linear, and capped', () => {
     expect(code(row(17, (c) => `${c}*?`))).toBe('ok')
   })
 
+  // The count of open lazy quantifiers is of those ONE INSIDE THE NEXT. Lazy quantifiers side by
+  // side (each in a lookahead, an optional group, an option of its own) are not a row.
+  test('many lazy quantifiers that are not one inside the next are not a row', () => {
+    for (const source of ['(?=a*?b)'.repeat(250), '(?:a*?x)?'.repeat(250), `(?:${Array.from({ length: 250 }, () => 'a*?b').join('|')})`, '(?=a*?b*?!)'.repeat(201)]) expect(code(source)).toBe('ok')
+    faithful('(?=a*?b)'.repeat(210) + 'a', '', ['ab', 'aab', 'b', 'a'])
+  })
+
+  // What follows a lazy quantifier is also where its run stops, there without its captures.
+  test('what follows a lazy quantifier is stripped of its captures, whatever holds them, and only where there are any', () => {
+    for (const [source, inputs, captured] of [
+      ['a*?(?:(b)|c)', ['aab', 'c', 'ab', 'x', 'aac'], { $1: 'b' }],
+      ['a*?(?:(b)x)?', ['aabx', 'bx', 'a', '', 'ab'], {}],
+      ['a*?(?=(?:b|c))(b)', ['aab', 'ac', 'b'], { $1: 'b' }],
+    ] as const) {
+      faithful(source, '', [...inputs])
+      expect(fromRegex(source).find(inputs[0])?.captures ?? {}).toEqual(captured)
+    }
+    const row = (n: number, each: (letter: string) => string) => Array.from({ length: n }, (_, i) => each(String.fromCharCode(97 + (i % 26)))).join('') + '!'
+    // nothing captures: nothing is rebuilt, however long the row
+    expect(work(() => code(row(17, (c) => `${c}*?`))).stripped).toBe(0)
+    expect(work(() => code(row(150, (c) => `${c}*?`))).stripped).toBe(0)
+    // each capture is taken off once, and the sequence around it rebuilt once
+    expect(work(() => code(row(17, (c) => `(${c}*?)`))).stripped).toBe(32)
+    expect(work(() => code(row(150, (c) => `(${c}*?)`))).stripped).toBe(298)
+  })
+
   // What the translator counts, pinned: a change to what is charged for shows here, by name.
   test('the work each kind of regex is charged', () => {
     const charged = (source: string, flags = '') => {
@@ -1068,7 +1126,7 @@ describe('translating a regex is a front end: linear, and capped', () => {
   test('whatever a regex is, fromRegex returns a pattern or throws a RegexRefusal with a code', () => {
     const lazies = Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(97 + i)}*?`).join('')
     const sources = ['[]', 'a[]|b', '[^]*?x', lazies + '!', '(?<=abc*?)', '(?<=[]|a)b', '[]*?a', '(?:[])+', '(?<![])a', '\\b[]\\b', '(' + lazies + ')!', '[\\u{10000}-\\u{10FFFF}]', '(?<=\\u{1F600})a', 'a{2,1}', '(?<n>a)\\k<n>', '\\1(a)', '(a)|b*?c', 'a**', '[z-a]', '(?<__proto__>a)']
-    sources.push('(a)(?<$1>b)', '(?<$2>a)(b)', '(?<n>a)(?<n>b)', '(?<n>a)|(?<n>b)', '(?=c{1,3}((?:b)*?))', '(?=(a*?))b', '(?<=([^]*?))a', '(?!(b+?))a', '(?:(a*?)b)+', '(?<=(?:a|[])b)c', '(?:[]|[])a', '(?<!(?:,|[]|a|\\d){2})x')
+    sources.push('(a)(?<$1>b)', '(?<$2>a)(b)', '(?<n>a)(?<n>b)', '(?<n>a)|(?<n>b)', '(a)|(?<$1>b)', '(?=c{1,3}((?:b)*?))', '(?=(a*?))b', '(?<=([^]*?))a', '(?!(b+?))a', '(?:(a*?)b)+', '(?<=(?:a|[])b)c', '(?:[]|[])a', '(?<!(?:,|[]|a|\\d){2})x')
     let translated = 0
     for (const source of sources)
       for (const flags of ['', 'i', 's', 'm', 'u', 'iu']) {
@@ -1088,17 +1146,25 @@ describe('translating a regex is a front end: linear, and capped', () => {
         }
       }
     expect(translated).toBeGreaterThan(30)
-    // two groups that can both match under one name: an unnamed group is $ and its number
-    for (const source of ['(a)(?<$1>b)', '(?<$2>a)(b)', '(?<n>a)(?<n>b)', '(x)(a)(?<$2>b)']) {
-      const clash = refusal(() => fromRegex(source)) as RegexRefusal
-      expect(clash).toBeInstanceOf(RegexRefusal)
-      expect([clash.code, clash.message]).toEqual(['capture-name', expect.stringContaining('would be kept under the one name')])
+    // a group named like the number of a group with no name: two groups under one key, in a
+    // sequence (both would be kept) or in a choice (the pattern would report the named one where
+    // the regex's own group of that number is unset)
+    for (const [source, at] of [['(a)(?<$1>b)', 3], ['(?<$2>a)(b)', 0], ['(x)(a)(?<$2>b)', 6], ['(a)|(?<$1>b)', 4], ['(?:(a)|(?<$1>b))c', 7]] as const) {
+      const borrowed = refusal(() => fromRegex(source)) as RegexRefusal
+      expect(borrowed).toBeInstanceOf(RegexRefusal)
+      expect([borrowed.code, borrowed.at, borrowed.message]).toEqual(['capture-name', at, expect.stringMatching(/^this group is named \$\d, which is what group \d, a group with no name, is called/)])
     }
+    // its own number, or the number of no group, is only a name
+    expect(fromRegex('(?<$1>a)(b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
+    expect(fromRegex('(?<$3>a)(b)').parse('ab').captures).toEqual({ $3: 'a', $2: 'b' })
+    expect(fromRegex('(?<$1>a)(?<$2>b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
+    // the same name on two groups that can both match: refused, where the second one is
+    const clash = refusal(() => fromRegex('(?<n>a)x(?<n>b)')) as RegexRefusal
+    expect(clash).toBeInstanceOf(RegexRefusal)
+    expect([clash.code, clash.at, clash.message]).toEqual(['capture-name', 8, expect.stringContaining('would be kept under the one name "n"')])
     // to a caller of the builder it is the error it always was, of the class it always was
     const plain = refusal(() => pattern.digit().as('n').letter().as('n').find('1a')) as PatternError
     expect([plain.constructor, plain.name, Reflect.ownKeys(plain).filter((k) => typeof k === 'symbol')]).toEqual([PatternError, 'PatternError', []])
-    expect(fromRegex('(?<$1>a)(?<$2>b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
-    expect(fromRegex('(?<$1>a)(b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' }) // a named group has a number too
     // the same name in two options of a choice is fine: only one of them can match
     expect(fromRegex('(?<n>a)|(?<n>b)').find('xb')?.captures).toEqual({ n: 'b' })
     // a lazy capture in a lookahead is refused like any capture there (it was returned, and then failed on first use)

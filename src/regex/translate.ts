@@ -25,7 +25,7 @@
  * nowhere else.
  */
 import type { Node, Ranges } from '../nodes'
-import { complement as complementOf, intersect as intersectOf, meet, normalize, union as unionOf, sameRanges, rangeString } from '../chars'
+import { complement as complementOf, meet, normalize, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError, clashingName } from '../pattern'
 import { isIdentifier } from '../chars'
 import { capturing, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
@@ -55,11 +55,12 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   try {
     made.occursIn('', { maxSteps: 1 })
   } catch (e) {
-    // Two groups that can both match, kept under one name: `(a)(?<$1>b)`, where the unnamed
-    // group is $1 too. (The same name in two options of a | is fine: only one can match.)
+    // Two groups that can both match, kept under one name: `(?<n>a)(?<n>b)`. (The same name in
+    // two options of a | is fine: only one can match. A group named like an unnamed group's
+    // number, `(a)(?<$1>b)`, is refused by the parser.)
     const clash = clashingName(e)
     if (clash !== undefined)
-      throw new RegexRefusal('capture-name', 0, `two groups that can both match would be kept under the one name ${JSON.stringify(clash)} (a group with no name is called $ and its number)`, 'Give one of them another name')
+      throw new RegexRefusal('capture-name', lastGroupNamed(ast, clash), `two groups that can both match would be kept under the one name ${JSON.stringify(clash)}`, 'Give one of them another name')
     if (!(e instanceof PatternBudgetError)) throw e
   }
   return made
@@ -86,8 +87,63 @@ interface Next {
 // translated or stripped of its captures, each item a sequence is rebuilt from, the rest handed
 // on by a lazy quantifier, and the sweep over an alternation's options. A regex cannot take
 // long by any of those; work that is not on this list is not bounded by the count.
-const union = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), unionOf(a, b))
-const intersect = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), intersectOf(a, b))
+/**
+ * `made`, unless it is the same set as one it was made from: then that one. What may come next
+ * is kept for every position of a sequence, and is often the same set as at the position after
+ * (a lookahead, a boundary, an optional item that adds nothing new): 1,900 lookaheads before a
+ * class of 2,000 characters held 1,900 copies of the class, 300 MB, where one will do.
+ */
+export const kept = (made: Ranges, a: Ranges, b: Ranges): Ranges => (sameRanges(made, a) ? a : sameRanges(made, b) ? b : made)
+/**
+ * The union of two NORMALIZED sets (sorted, apart), reusing their [from, to] pairs wherever a
+ * range comes through unchanged. `union` in chars.ts copies every pair, which is right for a
+ * set someone may go on to change; nothing here changes a set once it is made, and a run of
+ * optional items keeps a set for each position, each one range longer than the last. Copied,
+ * 2,000 such items held 160 MB; shared, each set costs a list of references.
+ */
+export function unite(a: Ranges, b: Ranges): Ranges {
+  const out: Ranges = []
+  let i = 0
+  let j = 0
+  let last: [number, number] | undefined
+  let ours = false // whether `last` is a pair made here, which may be written to
+  while (i < a.length || j < b.length) {
+    const r = j >= b.length || (i < a.length && a[i]![0] <= b[j]![0]) ? a[i++]! : b[j++]!
+    if (last && r[0] <= last[1] + 1) {
+      if (r[1] > last[1]) {
+        if (!ours) {
+          last = [last[0], last[1]]
+          out[out.length - 1] = last
+          ours = true
+        }
+        last[1] = r[1]
+      }
+    } else {
+      last = r
+      ours = false
+      out.push(r)
+    }
+  }
+  return out
+}
+/** The intersection of two NORMALIZED sets, reusing a pair wherever a range comes through whole: as `unite`, and for the same reason. */
+export function cross(a: Ranges, b: Ranges): Ranges {
+  const out: Ranges = []
+  let i = 0
+  let j = 0
+  while (i < a.length && j < b.length) {
+    const x = a[i]!
+    const y = b[j]!
+    const from = Math.max(x[0], y[0])
+    const to = Math.min(x[1], y[1])
+    if (from <= to) out.push(from === x[0] && to === x[1] ? x : from === y[0] && to === y[1] ? y : [from, to])
+    if (x[1] < y[1]) i++
+    else j++
+  }
+  return out
+}
+const union = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), kept(unite(a, b), a, b))
+const intersect = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), kept(cross(a, b), a, b))
 const complement = (a: Ranges): Ranges => (spend(a.length), complementOf(a))
 /** `intersect` when one side may be far larger than the other (every set here is normalized). */
 const overlap = (a: Ranges, b: Ranges): Ranges => (spend(Math.min(a.length, b.length) * 8), meet(a, b))
@@ -446,6 +502,19 @@ class Translator {
   }
 }
 
+/** Where the last group of this name starts: the one that would overwrite the others. */
+function lastGroupNamed(n: RNode, name: string): number {
+  let at = 0
+  const visit = (x: RNode): void => {
+    if (x.t === 'capture' && x.name === name) at = x.at
+    if (x.t === 'seq') x.items.forEach(visit)
+    else if (x.t === 'alt') x.options.forEach(visit)
+    else if (x.t === 'repeat' || x.t === 'capture' || x.t === 'look') visit(x.item)
+  }
+  visit(n)
+  return at
+}
+
 /** The same regex with no quantifier lazy: for a lookbehind, where lazy and greedy accept the same text. */
 function unlazy(n: RNode): RNode {
   switch (n.t) {
@@ -576,6 +645,7 @@ function stripCaptures(n: Node): Node {
   return (meta.stripped = strip(n))
 }
 function strip(n: Node): Node {
+  counted.stripped++
   switch (n.kind) {
     case 'capture':
       return stripCaptures(n.item)

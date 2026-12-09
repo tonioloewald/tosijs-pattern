@@ -123,12 +123,27 @@ export function parseRegex(source: string, flagString: string): { ast: RNode; fl
   const ast = p.alternation()
   if (p.pos < source.length)
     throw p.syntax(source[p.pos] === ')' ? 'unmatched )' : `unexpected ${JSON.stringify(source[p.pos])}`)
+  p.refuseBorrowedNumbers()
   return { ast, flags }
 }
 
 class Parser {
   pos = 0
   groups = 0
+  /** What the groups with no name are called: `$` and the group's number. */
+  readonly unnamed = new Set<string>()
+  /** Groups NAMED like that (`(?<$2>…)`), with their own number. */
+  readonly numbered: Array<{ name: string; own: number; at: number }> = []
+  /**
+   * A group named `$2` beside an unnamed group 2 is two groups under one key: in a sequence both
+   * would be kept, and in a choice the pattern would report the named one where the regex's
+   * group 2 is unset. Refused, whichever way they are arranged.
+   */
+  refuseBorrowedNumbers(): void {
+    for (const g of this.numbered)
+      if (this.unnamed.has(g.name))
+        throw new RegexRefusal('capture-name', g.at, `this group is named ${g.name}, which is what group ${g.name.slice(1)}, a group with no name, is called`, 'Give it another name')
+  }
   depth = 0
   /** Sets already checked under the i flag, so the same set many times is one check. */
   readonly #folded = new Set<string>()
@@ -321,11 +336,13 @@ class Parser {
       const name = this.src.slice(this.pos, end)
       this.pos = end + 1
       this.groups++
+      if (/^\$\d+$/.test(name)) this.numbered.push({ name, own: this.groups, at })
       node = { t: 'capture', name, item: this.alternation(), at }
     } else if (this.peek() === '?')
       throw new RegexRefusal('modifiers', at, 'inline modifiers like (?i:…) are not read yet', 'Use .anyCase(…) on the part that ignores case')
     else {
       this.groups++
+      this.unnamed.add(`$${this.groups}`)
       node = { t: 'capture', name: `$${this.groups}`, item: this.alternation(), at }
     }
     if (!this.eat(')')) throw this.syntax('unterminated group', at)

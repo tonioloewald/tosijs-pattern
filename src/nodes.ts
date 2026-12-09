@@ -232,9 +232,10 @@ export function sealedMeta(x: unknown): Meta | undefined {
 /**
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
  * timed): widths, heights and sizes worked out, nodes read by `admit`, nodes visited by the
- * first-use checks, names handled by the capture check, regex nodes translated.
+ * first-use checks, names handled by the capture check, regex nodes translated, nodes rebuilt
+ * without their captures.
  */
-export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
+export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0, stripped: 0 }
 
 export function fixedWidth(node: Node): number | null {
   // Once per node: an option list asked its first option twice, so each level of nested choice
