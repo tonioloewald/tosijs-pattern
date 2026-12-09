@@ -67,8 +67,9 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   (`(?=x(a*?))`, `(?=(a*?)b)`) or a repetition (`(?:x(a+?))+`), where 0.1.0 returned a pattern
   that threw on first use, and in a negative lookahead (`(?!x(a*?))a`), where 0.1.0 returned
   one that worked and kept no capture. A long row of lazy quantifiers is refused in at
-  most a fifth of a second: each writes what follows it twice, so 15 to 19 in a row fit, by
-  kind and by how much text follows them, and 20 never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
+  most a fifth of a second: each writes what follows it twice, so the most that fit in a row
+  is 15 to 19 with nothing after them, by kind, and fewer the more text follows (12 before
+  2,000 characters, 7 before 90,000) (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
   For a regex refused for more than one reason, the reason reported can differ from 0.1.0's.
 - **Where several captures clash, the refusal may name another of them.** A pattern in which
   more than one name would be recorded twice is refused as before; which of those names the
@@ -85,7 +86,7 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
-- **A range string is at most 100,000 characters** (`charIn`, `charsIn`, `charNotIn`,
+- **A range string is at most 100,000 UTF-16 code units** (`charIn`, `charsIn`, `charNotIn`,
   `charsNotIn`). A longer one is refused before it is read; it took 270 bytes a character to
   read, and a set with more ranges than that can be given as a node. `toCode()` holds to the
   same number: it writes a class with the spelling in its label (`one of a-f0-9`) only when
@@ -102,7 +103,8 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
   bad template's "unclosed {" show the start of what was wrong, not all of it; `as()` and
-  `columns()` show the start of a bad name; a replacement that names a capture the pattern
+  `columns()` show the start of a bad name (and the kind of a value that is not a string, a
+  number or a boolean); a replacement that names a capture the pattern
   has not shows the start of the name and the first eight captures, and counts the rest; a look-behind refusal and a missing column
   separator describe a piece only if it is small (64 nodes and 2,000 characters of text), cut
   at 300 characters, and name a larger one by its kind ("and oneOf varies", "sequence before

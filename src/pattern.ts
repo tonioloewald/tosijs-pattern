@@ -1067,13 +1067,14 @@ function someOf(names: string[]): string {
 }
 
 /** A value in a message, by its start: a message never carries the whole of what it was given. */
-const shown = (v: unknown): string => (typeof v === 'string' ? JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v) : v === null ? 'null' : typeof v)
+const shown = (v: unknown): string =>
+  typeof v === 'string' ? JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v) : typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined ? String(v) : typeof v
 
 
 function charsNode(spec: string, negated: boolean, where: string): Node {
   if (typeof spec !== 'string' || !spec) throw new PatternError(`${where}: give it at least one character`)
   if (spec.length > MAX_RANGE_STRING)
-    throw new PatternError(`${where}: a range string of ${spec.length} characters, and one is at most ${MAX_RANGE_STRING}`)
+    throw new PatternError(`${where}: a range string of ${spec.length} UTF-16 units, and one is at most ${MAX_RANGE_STRING}`)
   return {
     kind: 'chars',
     ranges: parseRangeString(spec),

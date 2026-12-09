@@ -47,7 +47,8 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
    better. Naming questions are settled by MEASURING (see "Open decisions"), not by taste.
 2. **No RegExp in `src/`.** Character sets are code-point ranges; matching is loops. The host
    `RegExp` appears only in tests, as the ORACLE that patterns are compared against. A test
-   parses `src/` and fails on a regex literal or the name `RegExp` (one slipped in once). (Why: this
+   parses every file under `src/` and fails on a regex literal, the name `RegExp`, a call of
+   `.match`/`.matchAll`/`.search`, `globalThis`, `eval` or `Function` (one slipped in once). (Why: this
    library exists to run where a regex engine is a liability: untrusted patterns, metered VMs,
    no ReDoS.)
 3. **Patterns are data.** A pattern is a tree of plain JSON nodes (`src/nodes.ts`), a CLOSED

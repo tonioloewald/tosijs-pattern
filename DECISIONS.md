@@ -248,8 +248,8 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
    - optional items in a row whose first characters all differ, each adding to what may come
      next, are stopped by the count (1,400 translate, 2,000 are refused, in about 40 ms);
    - a row of lazy quantifiers, each of which puts what follows a level deeper and writes it
-     twice, is refused on the way down at the depth no pattern may have (15 to 19 in a row fit
-     the limits, by kind and by how much text follows, and 20 never do; the longest row the source allows is refused in
+     twice, is refused on the way down at the depth no pattern may have (the most that fit in a row
+     is 15 to 19 with nothing after them, by kind, and 7 before 90,000 characters; the longest row the source allows is refused in
      0.2 s). It was exponential in 0.1.0, and cubic in the first three rounds of this fix: 1,250
      in a row took 25 s and 3 GB to refuse, because what was stripped of its captures was copied
      again by each quantifier before it.

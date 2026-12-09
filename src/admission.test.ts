@@ -426,29 +426,33 @@ describe('a pattern written out is bounded, and what is known about a node is ke
   // (a group name tested with `/^\$\d+$/`). Parsed, not searched for: a `/` is also division.
   test('there is no regular expression in the library', () => {
     const src = join(import.meta.dir)
-    const files = [...readdirSync(src).map((f) => join(src, f)), ...readdirSync(join(src, 'regex')).map((f) => join(src, 'regex', f))].filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
-    expect(files.length).toBeGreaterThan(10)
-    const found: string[] = []
-    for (const file of files) {
-      const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+    // EVERY file under src that is not a test, whatever it is called and however deep
+    const under = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? under(join(dir, entry.name)) : [join(dir, entry.name)]))
+    const files = under(src).filter((f) => !f.endsWith('.test.ts'))
+    expect(files.map((f) => f.slice(src.length + 1)).sort()).toEqual(['admit.ts', 'chars.ts', 'code.ts', 'describe.ts', 'engine.ts', 'error.ts', 'index.ts', 'json.ts', 'nodes.ts', 'pattern.ts', 'regex/index.ts', 'regex/parse.ts', 'regex/translate.ts'])
+    // What reaches the host's regex engine: a literal, the constructor by name, the three string
+    // methods that make a RegExp of a string, and the ways to get at any of them unseen
+    // (the global object by name, code made from text).
+    const roads = (text: string, name = 'probe.ts'): string[] => {
+      const source = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true)
+      const found: string[] = []
       const visit = (node: ts.Node): void => {
-        const where = () => `${file.slice(src.length + 1)}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
-        if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) found.push(`${where()} ${node.getText().slice(0, 30)}`)
-        if (ts.isIdentifier(node) && node.text === 'RegExp') found.push(`${where()} RegExp`)
+        const at = () => `${name}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+        if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) found.push(`${at()} a regex literal`)
+        if (ts.isIdentifier(node) && ['RegExp', 'globalThis', 'eval', 'Function'].includes(node.text)) found.push(`${at()} ${node.text}`)
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['match', 'matchAll', 'search'].includes(node.expression.name.text)) found.push(`${at()} .${node.expression.name.text}()`)
         ts.forEachChild(node, visit)
       }
       visit(source)
+      return found
     }
-    expect(found).toEqual([])
-    // the check itself: it sees a literal, a constructor and a call, and is not fooled by division
-    const probe = ts.createSourceFile('probe.ts', 'const a = /x+/.test(s); const b = new RegExp("y"); const c = RegExp("z"); const d = 6 / 2 / 1', ts.ScriptTarget.Latest, true)
-    let seen = 0
-    const count = (node: ts.Node): void => {
-      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral || (ts.isIdentifier(node) && node.text === 'RegExp')) seen++
-      ts.forEachChild(node, count)
-    }
-    count(probe)
-    expect(seen).toBe(3)
+    expect(files.flatMap((f) => roads(readFileSync(f, 'utf8'), f.slice(src.length + 1)))).toEqual([])
+    // the check itself: each road is seen, and what only looks like one is not
+    const seen = (text: string) => roads(text).length
+    for (const road of ['/x+/.test(s)', 'new RegExp("y")', 'RegExp("z")', '`${/q/.source}`', 'let r: RegExp', 'globalThis["Reg" + "Exp"]("a")', 's.match("a+")', 's.search("a+")', 's.matchAll("a")', 'new Function("return /a/")()', 'eval("/a/")'])
+      expect(seen(road)).toBeGreaterThan(0)
+    for (const not of ['const d = 6 / 2 / 1', 'const s = "/x+/"', 'const t = `/x+/`', '// a comment with /x+/ in it', 'p.matches(s)', 'match(node, ctx, pos)', 's.replace("a", "b")', 's.split(",")'])
+      expect(seen(not)).toBe(0)
   })
 
   // Then the record was a property under a symbol, which reflection hands to anyone holding a
@@ -661,10 +665,15 @@ describe('the limits are exact, and the door says what it will not take', () => 
     const described = pattern.columns(['a', 'b'], { separatedBy: chain(63) }).parse('x')
     // described (and cut at 300 characters, as every expectation is)
     expect(described.ok ? [] : described.error.expected).toEqual(['","', `${chain(63).describe().slice(0, 300)}…`])
-    // small in nodes is not enough: a piece is described only if its TEXT is small too
-    const wordy = pattern.text(',').text('x'.repeat(2_500))
-    const long = pattern.columns(['a', 'b'], { separatedBy: wordy }).parse('x')
-    expect(long.ok ? [] : long.error.expected).toEqual(['","', 'sequence before b'])
+    // small in nodes is not enough: a piece is described only if its TEXT is small too (2,000)
+    const separator = (text: number) => pattern.text(',').text('x'.repeat(text - 1))
+    const said = (text: number) => {
+      const r = pattern.columns(['a', 'b'], { separatedBy: separator(text) }).parse('x')
+      return r.ok ? [] : r.error.expected
+    }
+    expect(textOf(separator(2_000).node)).toBe(2_000)
+    expect(said(2_000)).toEqual(['","', `${separator(2_000).describe().slice(0, 300)}…`])
+    expect(said(2_001)).toEqual(['","', 'sequence before b'])
     // a described piece is cut like any expectation, in a refusal from the builder too
     const varying = pattern.oneOrMore(pattern.text('x'.repeat(1_500)))
     expect((refusal(() => pattern.digit().ifPrecededBy(varying)) as Error).message.length).toBeLessThan(700)
@@ -692,7 +701,12 @@ describe('the limits are exact, and the door says what it will not take', () => 
     expect((refusal(() => pattern.digit().replaceAll('1', '{e}')) as Error).message).toBe('replacement names {e}, but the pattern captures nothing')
     // a range string is read up to 100,000 characters, and not past it
     expect(pattern.charIn('a'.repeat(100_000)).matches('a')).toBe(true)
-    expect(() => pattern.charsNotIn('ab'.repeat(50_001))).toThrow(/charsNotIn\(\): a range string of 100002 characters, and one is at most 100000/)
+    expect(() => pattern.charsNotIn('ab'.repeat(50_001))).toThrow(/charsNotIn\(\): a range string of 100002 UTF-16 units, and one is at most 100000/)
+    // a bad name that is not a string is shown as it is, when that is short by nature
+    expect((refusal(() => pattern.digit().as(5 as unknown as string)) as Error).message).toBe('as(): a name is an identifier (not __proto__), got 5')
+    expect((refusal(() => pattern.digit().as(true as unknown as string)) as Error).message).toBe('as(): a name is an identifier (not __proto__), got true')
+    expect((refusal(() => pattern.digit().as({} as unknown as string)) as Error).message).toBe('as(): a name is an identifier (not __proto__), got object')
+    expect((refusal(() => pattern.digit().as('n'.repeat(60) + '!')) as Error).message).toBe(`as(): a name is an identifier (not __proto__), got "${'n'.repeat(40)}…"`)
     const named = pattern.columns(['a', 'b'], { separatedBy: chain(64) }).parse('x')
     expect(named.ok ? [] : named.error.expected).toEqual(['","', 'sequence before b'])
   })
@@ -1502,7 +1516,7 @@ describe('translating a regex is a front end: linear, and capped', () => {
     // sequence (both would be kept) or in a choice (the pattern would report the named one where
     // the regex's own group of that number is unset)
     const ten = '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)'
-    for (const [source, at] of [['(a)(?<$1>b)', 3], ['(?<$2>a)(b)', 0], ['(x)(a)(?<$2>b)', 6], ['(a)|(?<$1>b)', 4], ['(?:(a)|(?<$1>b))c', 7], [`${ten}|(?<$10>k)`, 31], [`(?<$10>k)|${ten}`, 0]] as const) {
+    for (const [source, at] of [['(a)(?<$1>b)', 3], ['(?<$2>a)(b)', 0], ['(x)(a)(?<$2>b)', 6], ['(a)|(?<$1>b)', 4], ['(?:(a)|(?<$1>b))c', 7], [`${ten}|(?<$10>k)`, 31], [`(?<$10>k)|${ten}`, 0], [`${ten.slice(0, 27)}|(?<$9>k)`, 28], ['(?<$19>k)|' + '(a)'.repeat(19), 0]] as const) {
       const borrowed = refusal(() => fromRegex(source)) as RegexRefusal
       expect(borrowed).toBeInstanceOf(RegexRefusal)
       expect([borrowed.code, borrowed.at, borrowed.message]).toEqual(['capture-name', at, expect.stringMatching(/^this group is named \$\d+, which is what group \d+, a group with no name, is called/)])
