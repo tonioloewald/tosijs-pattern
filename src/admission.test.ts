@@ -622,7 +622,8 @@ describe('the limits are exact, and the door says what it will not take', () => 
     }
     expect(sizeOf(chain(63).node)).toBe(64)
     const described = pattern.columns(['a', 'b'], { separatedBy: chain(63) }).parse('x')
-    expect(described.ok ? [] : described.error.expected).toEqual(['","', `${chain(63).describe().slice(0, 300 - ' before b'.length - 1)}`].map((s, i) => (i === 0 ? s : expect.stringContaining('a digit'))))
+    // described in full (and then cut at 300 characters, as every expectation is)
+    expect(described.ok ? [] : described.error.expected).toEqual(['","', `${chain(63).describe().slice(0, 300)}…`])
     const named = pattern.columns(['a', 'b'], { separatedBy: chain(64) }).parse('x')
     expect(named.ok ? [] : named.error.expected).toEqual(['","', 'sequence before b'])
   })
@@ -972,6 +973,96 @@ describe('translating a regex is a front end: linear, and capped', () => {
     faithful(',{1,3}(?:\\s|,||c)', '', [',,', ',,,,', ', c', ',c', ',', 'x'])
     faithful('\\d+(?:a|)', '', ['12a', '12', '1b', 'a'])
     expect(code('\\d+(?:a|\\d)')).toBe('repetition-backtracks') // and without one, the refusal stands
+  })
+
+  // Wrong answers a mutation run found the suite could not see: each of these regexes needs the
+  // refusal, or the result, that the translator's rule about what may come next gives it.
+  test('the refusals that keep a translation exact, and the results they protect', () => {
+    // a repetition before an alternation ANY of whose options can start as the repetition does
+    expect(code('\\d+(?:a|\\d)')).toBe('repetition-backtracks')
+    expect(code('\\d+(?:\\d|a)')).toBe('repetition-backtracks')
+    expect(code('\\d+(?:a|b|\\d|c)')).toBe('repetition-backtracks')
+    // a last option that can match nothing, before something an earlier option can start as
+    expect(code('(?:a|)a')).toBe('alternation-backtracks')
+    expect(code('(?:b|a|)a')).toBe('alternation-backtracks')
+    faithful('(?:a|)b', '', ['ab', 'b', 'a', 'aab'])
+    // a choice of nothing but options that can never match never matches
+    faithful('(?:[]|[])a', '', ['a', 'aa', ''])
+    faithful('x(?:[]|[])|y', '', ['x', 'y', 'xy'])
+    // a lazy quantifier inside a repetition inside a lookbehind is still inside the lookbehind
+    expect(code('(?<=(?:ba*?){1})x')).toBe('lookbehind')
+    expect(new RegExp('(?<=(?:ba*?){1})x').exec('baax')?.index).toBe(3)
+    // `[]` is one character wide, as any class is, so these lookbehinds are of one length
+    for (const [source, inputs] of [
+      ['(?<=(?:[]x|ax)!)b', ['ax!b', 'x!b', '!b', 'aax!b']],
+      ['(?<=a(?:[]x|bx))c', ['abxc', 'axc', 'bxc']],
+      ['(?<=(?=[]a|bc)b)c', ['bc', 'ac', 'abc']],
+    ] as const)
+      faithful(source, '', [...inputs])
+  })
+
+  // A row of lazy quantifiers: each puts what follows it a level deeper, and stripped the
+  // captures from all of it again. 1,250 in a row took 25 s and 3 GB to refuse, and another
+  // row ran Node out of memory. COUNTED: the work is bounded, and it is small.
+  test('a row of lazy quantifiers is refused on the way down, and nothing is stripped twice', () => {
+    const row = (n: number, each: (letter: string) => string) => Array.from({ length: n }, (_, i) => each(String.fromCharCode(97 + (i % 26)))).join('') + '!'
+    const said = (source: string) => {
+      const e = refusal(() => fromRegex(source)) as RegexRefusal
+      return [e.code, e.message.slice(0, 46), budget.work] as const
+    }
+    for (const each of [(c: string) => `${c}*?`, (c: string) => `(${c}*?)`, (c: string) => `[^${c}]+?`]) {
+      const [code150, message150, work150] = said(row(150, each))
+      expect(code150).toBe('too-large')
+      expect(message150).toMatch(/^this regex becomes a pattern nested 45\d deep/)
+      expect(work150).toBeLessThan(160_000)
+      const [code201, message201] = said(row(201, each))
+      expect(code201).toBe('too-large')
+      expect(message201).toMatch(/^more than 200 lazy quantifiers follow one an/)
+      const [code1250, , work1250] = said(row(1_250, each))
+      expect(code1250).toBe('too-large')
+      expect(work1250).toBeLessThan(2_500_000)
+    }
+    // and a row that fits is the pattern it was
+    expect(code(row(17, (c) => `${c}*?`))).toBe('ok')
+  })
+
+  // What the translator counts, pinned: a change to what is charged for shows here, by name.
+  test('the work each kind of regex is charged', () => {
+    const charged = (source: string, flags = '') => {
+      code(source, flags)
+      return budget.work
+    }
+    expect({
+      'a': charged('a'),
+      'abc': charged('abc'),
+      '(?:a|b)c': charged('(?:a|b)c'),
+      'a*b': charged('a*b'),
+      '[^a]+x': charged('[^a]+x'),
+      '\\bfoo\\b': charged('\\bfoo\\b'),
+      '(a)(b)': charged('(a)(b)'),
+      'a*?b': charged('a*?b'),
+      '(a*?)b(c)': charged('(a*?)b(c)'),
+      '(?<=ab)c': charged('(?<=ab)c'),
+      '(?=a)(?!b)\\w': charged('(?=a)(?!b)\\w'),
+      '[a-c]{2,3}(?:x|y|z)\\d': charged('[a-c]{2,3}(?:x|y|z)\\d'),
+      '[à-ÿ] with i': charged('[à-ÿ]', 'i'),
+      'twelve lazy quantifiers': charged('a*?b*?c*?d*?e*?f*?g*?h*?i*?j*?k*?l*?!'),
+    }).toEqual({
+      'a': 1,
+      'abc': 10,
+      '(?:a|b)c': 19,
+      'a*b': 22,
+      '[^a]+x': 14,
+      '\\bfoo\\b': 16,
+      '(a)(b)': 11,
+      'a*?b': 17,
+      '(a*?)b(c)': 30,
+      '(?<=ab)c': 14,
+      '(?=a)(?!b)\\w': 18,
+      '[a-c]{2,3}(?:x|y|z)\\d': 41,
+      '[à-ÿ] with i': 32,
+      'twelve lazy quantifiers': 688,
+    })
   })
 
   test('whatever a regex is, fromRegex returns a pattern or throws a RegexRefusal with a code', () => {

@@ -231,8 +231,8 @@ export function sealedMeta(x: unknown): Meta | undefined {
 
 /**
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
- * timed): widths and heights worked out, nodes read by `admit`, nodes visited by the first-use checks, names
- * handled by the capture check, regex nodes translated.
+ * timed): widths, heights and sizes worked out, nodes read by `admit`, nodes visited by the
+ * first-use checks, names handled by the capture check, regex nodes translated.
  */
 export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0 }
 

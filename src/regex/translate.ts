@@ -28,7 +28,7 @@ import type { Node, Ranges } from '../nodes'
 import { complement as complementOf, intersect as intersectOf, meet, normalize, union as unionOf, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError, clashingName } from '../pattern'
 import { isIdentifier } from '../chars'
-import { counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
+import { capturing, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
 import { parseRegex, RegexRefusal, spend, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -45,7 +45,7 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   if (depth > LIMITS.depth)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern nested ${depth} deep, and a pattern nests at most ${LIMITS.depth}`, 'Flatten it, or write the pattern directly')
   // A lazy quantifier writes what follows it twice (once as where its run stops), so a row of
-  // them doubles the pattern each time: eighteen in fifty characters are over the size limit.
+  // them doubles the pattern each time: eighteen in 55 characters are over the size limit.
   if (sizeOf(node) > LIMITS.size)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern of more than ${LIMITS.size} nodes written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
   const made = new Pattern(node)
@@ -66,13 +66,12 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
 }
 
 /**
- * What can come next: the characters the rest of the match can start with, whether it can
- * succeed at the end of the input, and whether it ALWAYS succeeds (nothing left that can fail).
- * Sets may be too big (that only refuses more), never too small.
+ * What can come next: the characters the rest of the match can start with, and whether it
+ * ALWAYS succeeds (nothing left that can fail). Sets may be too big (that only refuses more),
+ * never too small.
  */
 interface Next {
   chars: Ranges
-  end: boolean
   always: boolean
   /**
    * The rest begins with `\b` (or `\B`): which characters may follow depends on the one BEFORE,
@@ -83,7 +82,10 @@ interface Next {
 }
 
 // Set operations, each counted by the ranges it handles: a regex that makes the translator do
-// too much of this is refused (`spend`), so no shape of regex can take long, found or not.
+// too much of this is refused (`spend`). What is counted: these, each `first`, each part
+// translated or stripped of its captures, each item a sequence is rebuilt from, the rest handed
+// on by a lazy quantifier, and the sweep over an alternation's options. A regex cannot take
+// long by any of those; work that is not on this list is not bounded by the count.
 const union = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), unionOf(a, b))
 const intersect = (a: Ranges, b: Ranges): Ranges => (spend(a.length + b.length), intersectOf(a, b))
 const complement = (a: Ranges): Ranges => (spend(a.length), complementOf(a))
@@ -92,18 +94,19 @@ const overlap = (a: Ranges, b: Ranges): Ranges => (spend(Math.min(a.length, b.le
 
 const ALL: Ranges = [[0, 0x10ffff]]
 /** The end of the regex, in a search: anything may follow, and the match is already made. */
-const ACCEPT: Next = { chars: ALL, end: true, always: true }
+const ACCEPT: Next = { chars: ALL, always: true }
 /** Nothing: used to ask what an item starts with when it consumes a character. */
-const NOTHING: Next = { chars: [], end: false, always: false }
+const NOTHING: Next = { chars: [], always: false }
 
 /** Matches the empty string: `(?:)`, `x{0}`. Pattern has no empty sequence, so: none of anything. */
 const EMPTY: Node = { kind: 'repeat', item: { kind: 'anyChar' }, min: 0, max: 0 }
 /**
- * Matches nothing, anywhere: `[]`. A character class has at least one range, so: not followed by
- * the empty string, which everything is. (0.1.0 made a class with no ranges, which no pattern
- * may hold: its JSON could not be read back and its `toCode()` did not run.)
+ * Matches nothing, anywhere: `[]`. A class "not any character", which is what `[^\s\S]` becomes,
+ * so it is one character wide as a class is: a lookbehind of `[]x|ax` is two characters either
+ * way. (0.1.0 made a class with NO ranges, which no pattern may hold: its JSON could not be read
+ * back and its `toCode()` did not run.)
  */
-const NEVER: Node = { kind: 'describedAs', label: 'a character from an empty set', item: { kind: 'notFollowedBy', item: EMPTY } }
+const NEVER: Node = { kind: 'describedAs', label: 'a character from an empty set', item: { kind: 'chars', ranges: ALL, negated: true } }
 const isEmpty = (n: Node) => n.kind === 'repeat' && n.max === 0
 
 const NAMED: [Ranges, Node][] = (['digit', 'hexDigit', 'letter', 'lowercaseLetter', 'uppercaseLetter', 'wordChar', 'whitespace'] as const).map(
@@ -135,7 +138,7 @@ function first(n: RNode, k: Next): Next {
     case 'empty':
       return k
     case 'set':
-      return { chars: n.ranges, end: false, always: false }
+      return { chars: n.ranges, always: false }
     case 'seq': {
       let next = k
       for (let i = n.items.length - 1; i >= 0; i--) next = first(n.items[i]!, next)
@@ -145,11 +148,10 @@ function first(n: RNode, k: Next): Next {
       // One union of all the options' sets: joining them one at a time sorted the growing set
       // again for each option (20,000 options that do not merge: 8 s).
       const each = n.options.map((o) => first(o, k))
-      if (each.length === 1) return each[0]!
       let ranges = 0
       for (const f of each) ranges += f.chars.length
       spend(ranges)
-      return { chars: normalize(each.flatMap((f) => f.chars)), end: each.some((f) => f.end), always: each.some((f) => f.always) }
+      return { chars: normalize(each.flatMap((f) => f.chars)), always: each.some((f) => f.always) }
     }
     case 'repeat': {
       if (n.max === 0) return k
@@ -159,20 +161,20 @@ function first(n: RNode, k: Next): Next {
     case 'capture':
       return first(n.item, k)
     case 'boundary':
-      return { chars: k.chars, end: k.end, always: false, boundary: { word: (n.item as { ranges: Ranges }).ranges, negated: n.negated, k } }
+      return { chars: k.chars, always: false, boundary: { word: (n.item as { ranges: Ranges }).ranges, negated: n.negated, k } }
     case 'look': {
       // A lookbehind constrains what came BEFORE, so it says nothing about what follows.
-      if (n.behind) return { chars: k.chars, end: k.end, always: false }
+      if (n.behind) return { chars: k.chars, always: false }
       // The rest must match here too, so it starts with no more than k does; a positive
       // lookahead also requires the next character to start its own item.
-      if (n.negative) return { chars: k.chars, end: k.end, always: false }
+      if (n.negative) return { chars: k.chars, always: false }
       const f = first(n.item, ACCEPT)
-      return { chars: intersect(k.chars, f.chars), end: k.end && f.end, always: false }
+      return { chars: intersect(k.chars, f.chars), always: false }
     }
     case 'start':
-      return { chars: k.chars, end: k.end, always: false }
+      return { chars: k.chars, always: false }
     case 'end':
-      return { chars: [], end: k.end, always: false }
+      return { chars: [], always: false }
   }
 }
 
@@ -192,12 +194,11 @@ function afterItem(rep: Extract<RNode, { t: 'repeat' }>, k: Next): Next {
   // After a word character, \b needs a non-word one next (\B a word one); after a non-word, the reverse.
   const wantWord = inside === b.negated
   const chars = wantWord ? intersect(b.k.chars, b.word) : intersect(b.k.chars, complement(b.word))
-  return { chars, end: b.k.end && !wantWord, always: false }
+  return { chars, always: false }
 }
 
 const join = (a: Next, b: Next): Next => ({
   chars: union(a.chars, b.chars),
-  end: a.end || b.end,
   always: a.always || b.always,
 })
 
@@ -211,6 +212,8 @@ const quote = (cps: Ranges) => {
 
 class Translator {
   constructor(readonly source: string) {}
+  /** Lazy quantifiers being translated, one inside the next. */
+  #lazies = 0
 
   /** `n`, then something that can start as `k` says. `inList`: inside a repetition. */
   /**
@@ -342,16 +345,31 @@ class Translator {
       throw new RegexRefusal('lazy', rep.at, 'this lazy quantifier is followed by more than the end of the regex, so its stopping point can depend on a later retry', 'Say where it stops: .until(x) then x, at the end')
     if (rep.item.t !== 'set' || (rep.max !== null) || rep.min > 1)
       throw new RegexRefusal('lazy', rep.at, 'a lazy quantifier is read only on one character class (x*? or x+?)', 'Say where it stops: .until(x)')
+    // Each lazy quantifier puts what follows it a level deeper (inside its `until`), and what
+    // follows is translated first. So a row of them is refused on the way DOWN, at the depth no
+    // pattern may have, before anything is built: 1,250 in a row took 25 s and 3 GB to refuse.
+    if (rest.length && this.#lazies >= LIMITS.depth)
+      throw new RegexRefusal('too-large', rep.at, `more than ${LIMITS.depth} lazy quantifiers follow one another, and each puts the rest of the pattern a level deeper`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
+    spend(rest.length, rep.at) // the rest is handed on as a list of its own
+    this.#lazies++
+    try {
+      return this.lazyRun(item, rep, rep.item, rest, k, inList, inLook)
+    } finally {
+      this.#lazies--
+    }
+  }
+
+  lazyRun(item: RNode, rep: Extract<RNode, { t: 'repeat' }>, set: Extract<RNode, { t: 'set' }>, rest: RNode[], k: Next, inList: boolean, inLook: boolean): Node {
     // The refusals a capture gets anywhere else. This path makes its capture itself, and two of
     // its three ways out used to skip them: the pattern was returned, and failed when first used.
     if (item.t === 'capture') refuseCapture(item, inList, inLook)
     const r = this.sequence(rest, k, inList, inLook)
-    const c = this.set(rep.item)
+    const c = this.set(set)
     // The run also stops at a character that is not C, unless C is every character (`[^]`, or
     // `.` with the s flag): then there is no such character, and no set to make of none.
-    const notC = complement(rep.item.ranges)
+    const notC = complement(set.ranges)
     const stop = notC.length
-      ? { kind: 'oneOf', options: [stripCaptures(r), this.set({ ...rep.item, ranges: notC, negated: !rep.item.negated })] } as Node
+      ? { kind: 'oneOf', options: [stripCaptures(r), this.set({ ...set, ranges: notC, negated: !set.negated })] } as Node
       : stripCaptures(r)
     const run: Node = rep.min === 1
       ? { kind: 'sequence', items: [c, { kind: 'until', item: stop }] }
@@ -420,7 +438,6 @@ class Translator {
     // minimum is met.
     const inner: Next = {
       chars: union(starts, k.chars),
-      end: k.end,
       always: k.always && min <= 1,
     }
     const list = max !== 1
@@ -465,6 +482,7 @@ function flatten(items: Node[]): Node {
   const out: Node[] = []
   for (const it of items) {
     const parts = it.kind === 'sequence' ? it.items : [it]
+    spend(parts.length)
     for (const p of parts) {
       if (isEmpty(p)) continue
       const last = out[out.length - 1]
@@ -493,6 +511,9 @@ const canJoin = (a: Literal, b: Literal) =>
  * (the earliest of those seen, since each new one takes over what it covers).
  */
 export function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
+  let ranges = 0
+  for (const set of sets) ranges += set.length
+  spend(sets.length + ranges)
   const owners: Array<[number, number, number]> = [] // [from, to, set]: sorted and disjoint
   const out = new Array<number | undefined>(sets.length)
   for (let i = sets.length - 1; i >= 0; i--) {
@@ -523,10 +544,6 @@ export function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
   return out
 }
 
-/**
- * A capture for a regex group: the one place the translator makes one, so a name a capture
- * cannot have is refused here, with a code, whichever way the group is translated.
- */
 /** A group may not capture inside a lookaround (it consumes nothing) or a repetition (a regex keeps only the last). */
 function refuseCapture(group: { name: string; at: number }, inList: boolean, inLook: boolean): void {
   if (inLook)
@@ -535,6 +552,10 @@ function refuseCapture(group: { name: string; at: number }, inList: boolean, inL
     throw new RegexRefusal('capture-in-repetition', group.at, `group ${group.name} is repeated, and a regex keeps only its LAST repetition`, `Capture the whole repetition, or each item: pattern.oneOrMore(pattern.….as('item')).as('items')`)
 }
 
+/**
+ * A capture for a regex group: the one place the translator makes one, so a name a capture
+ * cannot have is refused here, with a code, whichever way the group is translated.
+ */
 function capture(group: { name: string; at: number }, item: Node, inList: boolean, inLook: boolean): Node {
   refuseCapture(group, inList, inLook) // here too, so no way of making a capture can skip it
   if (group.name.length > LIMITS.name)
@@ -546,8 +567,13 @@ function capture(group: { name: string; at: number }, item: Node, inList: boolea
 
 /** Once per node: a body inside nested lookarounds is stripped by each of them. */
 function stripCaptures(n: Node): Node {
+  // Nothing to strip: the node itself, not a copy of it. A copy of what was already stripped,
+  // made again by each lazy quantifier before it, was cubic in a row of them.
+  if (!capturing(n)) return n
   const meta = metaOf(n)
-  return (meta.stripped ??= strip(n))
+  if (meta.stripped) return meta.stripped
+  spend(1)
+  return (meta.stripped = strip(n))
 }
 function strip(n: Node): Node {
   switch (n.kind) {

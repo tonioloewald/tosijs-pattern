@@ -241,10 +241,11 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
         throw new PatternError(`${at}.item: a look-behind must always match the same number of characters (it looks back a set distance), and this one varies`)
       return { kind, item }
     }
-    case 'startAt':
+    case 'startAt': {
       const after = flag('after')
       const item = child('item')
       return after ? { kind, item, after: true } : { kind, item }
+    }
     case 'capture': {
       const name = str('name')!
       if (!isIdentifier(name)) throw new PatternError(`${at}.name: not an identifier (or __proto__)`)
