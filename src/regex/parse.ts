@@ -84,10 +84,12 @@ const LONG_S = 0x17f
 export const MAX_REGEX_SOURCE = 100_000
 
 /**
- * The most work reading and translating one regex may take, in units of a code point looked at,
- * a range of a set handled, or a part translated. The size limit bounds what is READ; a short
- * regex can still ask for a lot (the i flag over a large set looks at every character in it; a
- * long alternation before a large set compares each with the other), so the work is counted.
+ * The most COUNTED work reading and translating one regex may take, in units of a code point
+ * looked at, a range of a set handled, or a part translated (the list is in translate.ts, where
+ * most of it is counted). The size limit bounds what is READ; a short regex can still ask for a
+ * lot (the i flag over a large set looks at every character in it; a long alternation before a
+ * large set compares each with the other), so the work is counted. Work that is not counted is
+ * not bounded by this number.
  */
 export const MAX_TRANSLATION_WORK = 4_000_000
 /** The count for the regex being read: `parseRegex` starts it, and the translator adds to it. */

@@ -147,6 +147,22 @@ async function measure(entry) {
     run('fromRegex: 20,000 one-character options that do not merge, then more', () => fromRegex(`(?:${apart(20_000).join('|')})x`)),
     run('fromRegex: 40,000 one-character options, shuffled, then more', () => fromRegex(`(?:${apart(40_000).map((c, i, all) => all[(i * 7919) % all.length]).join('|')})x`)),
     run('fromRegex: 20,000 options, the last empty, before a class of 10,500 characters', () => fromRegex(`(?:${apart(20_000).join('|')}|)[${apart(10_500, 1).join('')}]`)),
+    // Rows of lazy quantifiers: 25 s and 3 GB to refuse, and one ran Node out of memory.
+    ...[
+      ['1,250 of one kind', 'a*?'.repeat(1_250) + '!'],
+      ['1,150 of ten kinds', 'a+?b+?c+?d+?e+?f+?g+?h+?i+?j+?'.repeat(115) + '!'],
+      ['30,000', 'x+?'.repeat(30_000) + '!'],
+      ['300 that capture', '(a*?)'.repeat(300) + '!'],
+    ].map(([name, source]) =>
+      run(`fromRegex: refusing a row of lazy quantifiers, ${name}`, () => {
+        try {
+          fromRegex(source)
+          throw new Error('this regex was expected to be refused')
+        } catch (e) {
+          if (e.code !== 'too-large') throw e
+        }
+      })
+    ),
     // Still quadratic, and stopped by the translator's count of its own work.
     run('fromRegex: refusing 10,000 optional characters in a row', () => {
       try {

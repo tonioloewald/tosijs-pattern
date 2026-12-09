@@ -147,7 +147,7 @@ replace `Array.isArray` or import this package's files by path, and no library h
 that; what the library does is give such code no shortcut of its own (no flag it can catch
 open, no mark it can forge, no record it can reach).
 
-The rules, each with the test or measurement that holds it (revised 2026-12-10):
+The rules, each with the test or measurement that holds it (revised 2026-12-09):
 
 1. **One door, and no other.** Every pattern is read by `admit` (`admit.ts`): `fromJSON`,
    `new Pattern(node)`, the builder and the regex translator alike. It checks every field's
@@ -206,20 +206,31 @@ The rules, each with the test or measurement that holds it (revised 2026-12-10):
 8. **A front end is capped, and its work is counted.** `fromRegex` runs before any pattern
    exists. It reads at most 100,000 characters and 200 levels, refuses a count that is not a
    safe integer, and translates each part once. Reading and translating share one count of
-   work (a code point looked at under the `i` flag, a range of a set handled, a part
-   translated; 4,000,000 at most), because the length of a regex does not bound what it asks
-   for: 20,000 options that do not merge took eight seconds. The shapes found are fixed (that
-   one takes 40 ms now, and counts two units a character), and one is left that the count
-   stops: optional items in a row whose first characters all differ, each adding to what may
-   come next (1,000 translate, 2,000 are refused, in about 0.2 s). The count also grows with
-   nesting: a 90,000-character regex inside 40 nested repetitions fits and inside 60 does not.
-   Real regexes are nowhere near it: of 6,500 from a `node_modules` tree, the most that any
-   translating one needed was 2,638. Every refusal is a `RegexRefusal` with a code, and
-   `fromRegex` runs the checks a pattern gets on first use before it returns one, so a pattern
-   it returns can be used (a test runs a list of awkward regexes through both).
+   work (4,000,000 units at most), because the length of a regex does not bound what it asks
+   for: 20,000 options that do not merge took 25 to 38 s in 0.1.0. What is counted is listed
+   where the count is taken (`translate.ts`): a code point looked at under the `i` flag, a
+   range of a set handled, each `first`, each part translated or stripped of its captures, each
+   item a sequence is rebuilt from, the rest a lazy quantifier hands on, the sweep over an
+   alternation's options. A test pins what a dozen small regexes are charged, so a place that
+   stops counting shows by name. The shapes found are fixed (that alternation takes 40 ms and
+   two units a character), and two are bounded another way:
+   - optional items in a row whose first characters all differ, each adding to what may come
+     next, are stopped by the count (1,000 translate, 2,000 are refused, in about 0.2 s);
+   - a row of lazy quantifiers, each of which puts what follows a level deeper and writes it
+     twice, is refused on the way down at the depth no pattern may have (more than 17 in a row
+     are over the size limit in any case). It was exponential in 0.1.0, and cubic in the first
+     three rounds of this fix: 1,250 in a row took 25 s and 3 GB to refuse, because what was
+     stripped of its captures was copied again by each quantifier before it.
+   The count also grows with nesting: a 90,000-character regex inside 40 nested repetitions
+   fits and inside 60 does not. Real regexes are nowhere near it: of 6,500 from a
+   `node_modules` tree, the most that any translating one needed was 2,638. Every refusal is a
+   `RegexRefusal` with a code, and `fromRegex` runs the checks a pattern gets on first use
+   before it returns one, so a pattern it returns can be used (a test runs a list of awkward
+   regexes through both). What the count does not see is not bounded by it: this rule was
+   written twice as "no regex can take long", and was wrong both times.
 
 `scripts/step-cost.mjs` measures the hostile shapes, with a ceiling of 40 times a plain step and
-2 s to read a pattern. On 2026-12-10 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
+2 s to read a pattern. On 2026-12-09 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
 the worst step cost 13 times that on Node (a 64-unit delimiter tested at every position: Node
 compares strings a unit at a time) and 4 times on Bun. Reading and first use of a 900,000-option
 choice took 0.4 to 0.8 s, and of 200,000 captures 0.2 to 0.3 s; the shapes that were exponential

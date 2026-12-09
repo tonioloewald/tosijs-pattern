@@ -60,12 +60,16 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   `RefusalCode` has those two new members.
 - **`fromRegex` and lazy quantifiers.** One inside a lookbehind is read as greedy, which means
   the same there, and a lookbehind whose length then varies is refused: `(?<=abc*?)` was
-  translated as `(?<=ab)`, which misses the position after `abc`. A lazy capture inside a
-  lookahead or a repetition (`(?=(a*?))`, `(?:(a+?)b)+`) is refused with the code any capture
-  there gets; it was returned as a pattern that threw on first use. So was a regex with two
-  groups that can both match under one name (`(a)(?<$1>b)`: the unnamed group is `$1` too),
-  now refused with `capture-name`. For a regex refused for more than one reason, the reason
-  reported can differ from 0.1.0's.
+  translated as `(?<=ab)`, which misses the position after `abc`. A lazy capture is refused
+  wherever any capture is, with the same code: after something else in a lookahead
+  (`(?=x(a*?))`, `(?=(a*?)b)`) or a repetition (`(?:x(a+?))+`), where 0.1.0 returned a pattern
+  that threw on first use, and in a negative lookahead (`(?!x(a*?))a`), where 0.1.0 returned
+  one that worked and kept no capture. A regex with two groups that can both match under one
+  name (`(a)(?<$1>b)`: the unnamed group is `$1` too) was also returned and threw on first
+  use, and is refused with `capture-name`. More than 17 lazy quantifiers in a row are refused
+  in milliseconds (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and
+  2.7 GB). For a regex refused for more than one reason, the reason reported can differ from
+  0.1.0's.
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
@@ -111,10 +115,10 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   engine.
 - `fromRegex` translated the inside of a look-behind with options twice at each level, searched
   the whole source for every `\k`, overflowed the stack on a very long group, compared every
-  pair of an alternation's options (a second for 5,000), joined their sets one at a time (eight
-  seconds for 20,000 that do not merge), and looked at every character of a large set under the
-  `i` flag each time the set appeared. Its set work is now counted, so a shape that is still
-  slow is refused (`too-large`) instead of run: 2,000 optional items in a row whose first
+  pair of an alternation's options (a second for 5,000), joined their sets one at a time (25 to
+  38 s for 20,000 options that do not merge), and looked at every character of a large set
+  under the `i` flag each time the set appeared. The work it does is now counted, so a shape
+  that would be slow is refused (`too-large`) instead of run: 2,000 optional items in a row whose first
   characters all differ, or a 90,000-character regex inside 60 nested repetitions. Of 6,500
   regexes from real code, the most any that translates needed was 2,638 of the 4,000,000
   allowed.
