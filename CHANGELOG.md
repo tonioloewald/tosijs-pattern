@@ -67,9 +67,14 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   (`(?=x(a*?))`, `(?=(a*?)b)`) or a repetition (`(?:x(a+?))+`), where 0.1.0 returned a pattern
   that threw on first use, and in a negative lookahead (`(?!x(a*?))a`), where 0.1.0 returned
   one that worked and kept no capture. A long row of lazy quantifiers is refused in at
-  most a fifth of a second: each writes what follows it twice, so 17 to 19 in a row fit, by
-  kind, and 20 never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
+  most a fifth of a second: each writes what follows it twice, so 15 to 19 in a row fit, by
+  kind and by how much text follows them, and 20 never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
   For a regex refused for more than one reason, the reason reported can differ from 0.1.0's.
+- **Where several captures clash, the refusal may name another of them.** A pattern in which
+  more than one name would be recorded twice is refused as before; which of those names the
+  message gives can differ from 0.1.0.
+- **A character class given as more than 1,000,000 ranges is refused before they are read**,
+  even if they would merge into a few. (A class holds at most 557,056 once merged.)
 - **`fromRegex` and group names.** Two groups that can both match under one name
   (`(?<n>a)(?<n>b)`, which is not a valid regex but is a valid string) were returned as a
   pattern that threw on first use, and are refused with `capture-name`. So is a group NAMED
@@ -86,9 +91,9 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - A refused pattern throws the same error object each time it is used.
 - **The engine it needs** is now stated: Node 16.9, Chrome 93, Firefox 92 or Safari 15.4, for
   `Object.hasOwn`, `Array.prototype.at` and `#field in object`. 0.1.0 used the first two as
-  well (in `.as()` and in a failed parse's message), so this is the floor it had, written down
-  in `package.json` (`engines`); only `#field in object` is new, and it is the oldest of the
-  three.
+  well (`at` in `.as()` and in a failed parse's message, `hasOwn` in a replacement template),
+  so this is the floor it had, written down in `package.json` (`engines`); only
+  `#field in object` is new, and it is the oldest of the three.
 - Messages say less at length. A parse error's message names up to 12 of the things it expected
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a

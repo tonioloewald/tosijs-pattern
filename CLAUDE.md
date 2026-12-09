@@ -46,7 +46,8 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
    change to one, comes with the `describe()` output it produces and a sentence on why it reads
    better. Naming questions are settled by MEASURING (see "Open decisions"), not by taste.
 2. **No RegExp in `src/`.** Character sets are code-point ranges; matching is loops. The host
-   `RegExp` appears only in tests, as the ORACLE that patterns are compared against. (Why: this
+   `RegExp` appears only in tests, as the ORACLE that patterns are compared against. A test
+   parses `src/` and fails on a regex literal or the name `RegExp` (one slipped in once). (Why: this
    library exists to run where a regex engine is a liability: untrusted patterns, metered VMs,
    no ReDoS.)
 3. **Patterns are data.** A pattern is a tree of plain JSON nodes (`src/nodes.ts`), a CLOSED
@@ -69,7 +70,7 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
 ## Commands
 
 ```sh
-bun test                                   # the suite (351 tests)
+bun test                                   # the suite (353 tests)
 bun scripts/step-cost.mjs --node           # what a step and reading a pattern cost on hostile shapes
                                            #   (a lane, not a test; --node needs `bun run build:lib`)
 bunx tsc --noEmit                          # typecheck
@@ -129,7 +130,7 @@ Built and verified:
 - **Look-behind (2026-12-05, #3766)**: `ifPrecededBy`/`ifNotPrecededBy`/`wordBoundary()`. Fixed
   length only, refused otherwise at every entry point, so a check costs a constant of the
   pattern and searches stay linear (DECISIONS.md; work-counting tests, mutation-checked).
-- 351 tests. A guard test fails if a node kind is missing from the engine, `describe`,
+- 353 tests. A guard test fails if a node kind is missing from the engine, `describe`,
   `fromJSON` or `toCode`; every `toCode()` output is run and must rebuild the same pattern (and,
   for `fromRegex` output, agree with the regex). The semantics tests were mutation-checked: making repetition give back, or `oneOf`
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a

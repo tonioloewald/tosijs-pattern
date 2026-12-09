@@ -236,14 +236,15 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
    where the count is taken (`translate.ts`): a code point looked at under the `i` flag, a
    range of a set handled, each `first`, each part translated or stripped of its captures, each
    item a sequence is rebuilt from, the rest a lazy quantifier hands on, the sweep over an
-   alternation's options. A test pins what a dozen small regexes are charged, so a place that
-   stops counting shows by name. The shapes found are fixed (that alternation takes 40 to
+   alternation's options (a tree over the points where ranges start and stop; a sorted list
+   that was inserted into took a second for 49,990 options in order). A test pins what a dozen
+   small regexes are charged, so a place that stops counting shows by name. The shapes found are fixed (that alternation takes 40 to
    100 ms and three units a character), and two are bounded another way:
    - optional items in a row whose first characters all differ, each adding to what may come
      next, are stopped by the count (1,400 translate, 2,000 are refused, in about 40 ms);
    - a row of lazy quantifiers, each of which puts what follows a level deeper and writes it
-     twice, is refused on the way down at the depth no pattern may have (17 to 19 in a row fit
-     the size limit, by kind, and 20 never do; the longest row the source allows is refused in
+     twice, is refused on the way down at the depth no pattern may have (15 to 19 in a row fit
+     the limits, by kind and by how much text follows, and 20 never do; the longest row the source allows is refused in
      0.2 s). It was exponential in 0.1.0, and cubic in the first three rounds of this fix: 1,250
      in a row took 25 s and 3 GB to refuse, because what was stripped of its captures was copied
      again by each quantifier before it.
@@ -300,7 +301,7 @@ What is NOT covered, and is the caller's:
   0.4 s to read through, with up to 0.8 GB in use. A host that describes or saves patterns it
   did not write caps their size first.
 - **What `fromRegex` holds while it works** is linear in the regex, and the constant is large:
-  up to about 3 KB for each character, so the longest regex allowed can need half a gigabyte
+  up to about 4 KB for each character, so the longest regex allowed can need half a gigabyte
   (99,000 `$` under the `m` flag: 0.4 to 0.5 GB at peak on Node, 0.7 on Bun). A host with less
   than that to spare takes shorter regexes.
 - **One builder call with a long argument.** `charIn` and its kin read a range string of up to
@@ -308,7 +309,7 @@ What is NOT covered, and is the caller's:
   to the text limit by reference. A host that lets untrusted code call the builder charges a
   call for the length of what it is given.
 - **How many steps a translated regex takes.** A row of n lazy quantifiers becomes a pattern
-  that tries 2^n ways (17 of them before twenty characters: eight million steps on a short
+  that tries 2^n ways (17 of them before twenty characters: three to eight million steps on a short
   input the regex matches at once). The budget stops it, as it did in 0.1.0; it is a property
   of the translation, and `.until(x)` written directly does not have it.
 - **The rest of the input after `replaceFirst`'s match** is copied into the result uncounted, at

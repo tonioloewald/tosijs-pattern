@@ -94,6 +94,16 @@ export const MAX_REGEX_SOURCE = 100_000
 export const MAX_TRANSLATION_WORK = 4_000_000
 /** The count for the regex being read: `parseRegex` starts it, and the translator adds to it. */
 export const budget = { work: 0 }
+/** Whether `name` is `$` and then digits and nothing else: what a group with no name is called. */
+function isNumberName(name: string): boolean {
+  if (name.length < 2 || name.charCodeAt(0) !== 0x24) return false
+  for (let i = 1; i < name.length; i++) {
+    const c = name.charCodeAt(i)
+    if (c < 0x30 || c > 0x39) return false
+  }
+  return true
+}
+
 /** Count work, and refuse the regex when it passes the limit. */
 export function spend(n: number, at = 0): void {
   budget.work += n
@@ -133,7 +143,7 @@ class Parser {
   /** What the groups with no name are called: `$` and the group's number. */
   readonly unnamed = new Set<string>()
   /** Groups NAMED like that (`(?<$2>…)`), with their own number. */
-  readonly numbered: Array<{ name: string; own: number; at: number }> = []
+  readonly numbered: Array<{ name: string; at: number }> = []
   /**
    * A group named `$2` beside an unnamed group 2 is two groups under one key: in a sequence both
    * would be kept, and in a choice the pattern would report the named one where the regex's
@@ -336,7 +346,7 @@ class Parser {
       const name = this.src.slice(this.pos, end)
       this.pos = end + 1
       this.groups++
-      if (/^\$\d+$/.test(name)) this.numbered.push({ name, own: this.groups, at })
+      if (isNumberName(name)) this.numbered.push({ name, at })
       node = { t: 'capture', name, item: this.alternation(), at }
     } else if (this.peek() === '?')
       throw new RegexRefusal('modifiers', at, 'inline modifiers like (?i:…) are not read yet', 'Use .anyCase(…) on the part that ignores case')

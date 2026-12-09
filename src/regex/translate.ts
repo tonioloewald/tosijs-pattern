@@ -585,32 +585,68 @@ export function firstOverlaps(sets: Ranges[]): Array<number | undefined> {
   let ranges = 0
   for (const set of sets) ranges += set.length
   spend(sets.length + ranges)
-  const owners: Array<[number, number, number]> = [] // [from, to, set]: sorted and disjoint
   const out = new Array<number | undefined>(sets.length)
-  for (let i = sets.length - 1; i >= 0; i--) {
-    let first: number | undefined
-    for (const [a, b] of sets[i]!) {
-      let lo = 0
-      let hi = owners.length
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1
-        if (owners[mid]![1] < a) lo = mid + 1
-        else hi = mid
-      }
-      let end = lo
-      while (end < owners.length && owners[end]![0] <= b) {
-        const owner = owners[end]![2]
-        if (owner !== i && (first === undefined || owner < first)) first = owner
-        end++
-      }
-      // This set takes over [a, b]: what the overlapped ranges cover outside it stays theirs.
-      const now: Array<[number, number, number]> = []
-      if (lo < end && owners[lo]![0] < a) now.push([owners[lo]![0], a - 1, owners[lo]![2]])
-      now.push([a, b, i])
-      if (lo < end && owners[end - 1]![1] > b) now.push([b + 1, owners[end - 1]![1], owners[end - 1]![2]])
-      owners.splice(lo, end - lo, ...now)
+  if (ranges === 0) return out
+  // Every point where a range starts or stops, in order: between two neighbours, each set is
+  // wholly in or wholly out. A range is then a run of those gaps.
+  const cuts = new Uint32Array(ranges * 2)
+  let n = 0
+  for (const set of sets)
+    for (const [a, b] of set) {
+      cuts[n++] = a
+      cuts[n++] = b + 1
     }
-    out[i] = first
+  cuts.sort()
+  let distinct = 1
+  for (let k = 1; k < n; k++) if (cuts[k] !== cuts[k - 1]) cuts[distinct++] = cuts[k]!
+  const gapAt = (point: number): number => {
+    let lo = 0
+    let hi = distinct - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (cuts[mid]! < point) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  // A tree over the gaps. `took[x]` is the earliest set (lowest number) that covers the whole
+  // of x's span; `below[x]` is the earliest set with a range that STARTS under x. Sets are
+  // entered last to first, so each one entered is earlier than all those in the tree. (A sorted
+  // list of who owns what did this before, and inserting into the middle of it was quadratic:
+  // 49,990 options in order took a second.)
+  //
+  // Why one side of each is enough. A range E that was entered and a range Q that is asked
+  // about share a gap. Either E starts inside Q, and then the piece of Q that holds E's first
+  // gap is above that gap, where `enter` wrote `below`; or E starts before Q, and then Q's first
+  // gap is inside E, so one of the pieces E took is above it, where `earliest` reads `took`.
+  let leaves = 1
+  while (leaves < distinct) leaves <<= 1
+  const NONE = sets.length
+  const took = new Int32Array(leaves * 2).fill(NONE)
+  const below = new Int32Array(leaves * 2).fill(NONE)
+  /** The earliest set already entered that covers any of the gaps from `l` up to `r`. */
+  const earliest = (l: number, r: number): number => {
+    let found = NONE
+    for (let x = l + leaves; x >= 1; x >>= 1) found = Math.min(found, took[x]!)
+    for (let x = l + leaves, y = r + leaves; x < y; x >>= 1, y >>= 1) {
+      if (x & 1) found = Math.min(found, below[x++]!)
+      if (y & 1) found = Math.min(found, below[--y]!)
+    }
+    return found
+  }
+  /** Set `i` covers the gaps from `l` up to `r`. */
+  const enter = (l: number, r: number, i: number): void => {
+    for (let x = l + leaves, y = r + leaves; x < y; x >>= 1, y >>= 1) {
+      if (x & 1) took[x++] = i
+      if (y & 1) took[--y] = i
+    }
+    for (let x = l + leaves; x >= 1; x >>= 1) below[x] = i
+  }
+  for (let i = sets.length - 1; i >= 0; i--) {
+    let first = NONE
+    for (const [a, b] of sets[i]!) first = Math.min(first, earliest(gapAt(a), gapAt(b + 1)))
+    if (first < NONE) out[i] = first
+    for (const [a, b] of sets[i]!) enter(gapAt(a), gapAt(b + 1), i)
   }
   return out
 }

@@ -98,7 +98,7 @@ async function measure(entry) {
       fromJSON({ kind: 'sequence', items: [{ kind: 'precededBy', item: lit('z'.repeat(1_000_000)) }, lit('q')] }).findAll('a'.repeat(200_000), { ...big, meter })
     ),
     run('two long labels failing at one position', (meter) => {
-      const not = (n) => pattern.ifNotFollowedBy(pattern.charNotIn('q'.repeat(100_000) + n))
+      const not = (n) => pattern.ifNotFollowedBy(pattern.charNotIn('q'.repeat(99_999) + n)) // the longest range string, so the longest label
       pattern.zeroOrMore(pattern.oneOf(not(1), not(2), pattern.anyChar())).parse('a'.repeat(200_000), { ...big, meter })
     }),
     run('a missing separator described by 50,000 options', (meter) =>
@@ -213,6 +213,10 @@ async function measure(entry) {
     }),
     run('fromRegex: \\k five thousand times', () => fromRegex('\\k'.repeat(5_000))),
     run('fromRegex: 20,000 options with more after them', () => fromRegex(`(?:${Array.from({ length: 20_000 }, (_, i) => String.fromCodePoint(0x4e00 + i) + 'x').join('|')})z`)),
+    // The sweep for options that collide kept a sorted list and inserted into the middle of it:
+    // a second on a cold Node for this many options (it needs something after them to run).
+    run('fromRegex: 49,990 one-character options in order, with more after them', () => fromRegex(`(?:${Array.from({ length: 49_990 }, (_, i) => String.fromCharCode(0x3000 + i)).join('|')})x`)),
+    run('fromRegex: 49,990 one-character options in no order, with more after them', () => fromRegex(`(?:${Array.from({ length: 49_990 }, (_, i) => String.fromCharCode(0x3000 + ((i * 7919) % 49_990))).join('|')})x`)),
     run('fromRegex: one 196,608-character set, 476 times, under iu', () => fromRegex('[\\u{20000}-\\u{4FFFF}]'.repeat(476), 'iu')),
     // Options whose first characters do not merge into one range: each of these was 4 to 13 s.
     run('fromRegex: 20,000 one-character options that do not merge, then more', () => fromRegex(`(?:${apart(20_000).join('|')})x`)),

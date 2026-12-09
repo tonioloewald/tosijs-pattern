@@ -14,10 +14,12 @@
 import { describe, expect, test } from 'bun:test'
 import { pattern, fromJSON, fromRegex, Pattern, PatternError, PatternBudgetError, RegexRefusal, LIMITS, type Node, type Options } from './index'
 import { readFileSync, readdirSync } from 'fs'
+import ts from 'typescript'
 import { join } from 'path'
 import { children, counted, fixedWidth, metaOf, sizeOf, textOf } from './nodes'
-import { quote } from './code'
-import { inRanges, inTable, intersect, meet, rangeTable, TABLE_FROM, union } from './chars'
+import { quote, toCode } from './code'
+import { NOUNS, REST_OF_LINE, WORD_BOUNDARY } from './pattern'
+import { inRanges, inTable, intersect, meet, normalize, rangeTable, TABLE_FROM, union } from './chars'
 import { MAX_REGEX_SOURCE, MAX_TRANSLATION_WORK, budget } from './regex/parse'
 import { cross, firstOverlaps, kept, unite } from './regex/translate'
 import { admitAll, sequenceOf } from './admit'
@@ -419,6 +421,36 @@ describe('a pattern written out is bounded, and what is known about a node is ke
     expect(tables).toEqual([])
   })
 
+  // "No RegExp inside" is the library's first promise (README, CLAUDE.md): a pattern never
+  // reaches the host's regex engine. It was kept by care, and one slipped in during this work
+  // (a group name tested with `/^\$\d+$/`). Parsed, not searched for: a `/` is also division.
+  test('there is no regular expression in the library', () => {
+    const src = join(import.meta.dir)
+    const files = [...readdirSync(src).map((f) => join(src, f)), ...readdirSync(join(src, 'regex')).map((f) => join(src, 'regex', f))].filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'))
+    expect(files.length).toBeGreaterThan(10)
+    const found: string[] = []
+    for (const file of files) {
+      const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+      const visit = (node: ts.Node): void => {
+        const where = () => `${file.slice(src.length + 1)}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`
+        if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) found.push(`${where()} ${node.getText().slice(0, 30)}`)
+        if (ts.isIdentifier(node) && node.text === 'RegExp') found.push(`${where()} RegExp`)
+        ts.forEachChild(node, visit)
+      }
+      visit(source)
+    }
+    expect(found).toEqual([])
+    // the check itself: it sees a literal, a constructor and a call, and is not fooled by division
+    const probe = ts.createSourceFile('probe.ts', 'const a = /x+/.test(s); const b = new RegExp("y"); const c = RegExp("z"); const d = 6 / 2 / 1', ts.ScriptTarget.Latest, true)
+    let seen = 0
+    const count = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.RegularExpressionLiteral || (ts.isIdentifier(node) && node.text === 'RegExp')) seen++
+      ts.forEachChild(node, count)
+    }
+    count(probe)
+    expect(seen).toBe(3)
+  })
+
   // Then the record was a property under a symbol, which reflection hands to anyone holding a
   // node: a caller could mark its own object as checked, or change what the library believed
   // about a real node (its width, its size, its table). Now it is a private field.
@@ -565,6 +597,7 @@ describe('the limits are exact, and the door says what it will not take', () => 
     const twice = (x: unknown) => ({ kind: 'oneOf', options: [x, x] })
     const reading = work(() => fromJSON(nest({ kind: 'literal', text: 'a' }, LEVELS, twice)))
     expect(reading.sizes).toBeLessThanOrEqual(LEVELS + 1)
+    expect(reading.texts).toBeLessThanOrEqual(LEVELS + 1)
   })
 
   test('several steps are one sequence, a level deeper than the deepest step', () => {
@@ -705,6 +738,27 @@ describe('the regex translator’s sweep for options that collide', () => {
     expect(families).toBe(32 ** 3 + 16 ** 4 + 8 ** 5)
   })
 
+  // The small families above fit in a tree of eight gaps, where one half of each lookup hides a
+  // fault in the other. These need the whole tree: up to twelve sets over sixty-four points.
+  test('and for larger families, drawn at random', () => {
+    let seed = 2026
+    const next = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0), Math.floor((seed / 4294967296) * n))
+    let withCollision = 0
+    for (let family = 0; family < 6_000; family++) {
+      const sets = Array.from({ length: 2 + next(11) }, () =>
+        normalize(Array.from({ length: 1 + next(4) }, (): [number, number] => {
+          const from = next(64)
+          return [from, from + (next(4) === 0 ? next(30) : next(3))]
+        }))
+      )
+      const got = firstOverlaps(sets)
+      const want = pairwise(sets)
+      for (let i = 0; i < sets.length; i++) if (got[i] !== want[i]) throw new Error(`${JSON.stringify(sets)}: set ${i} meets ${String(got[i])}, not ${String(want[i])}`)
+      if (want.some((j) => j !== undefined)) withCollision++
+    }
+    expect(withCollision).toBeGreaterThan(3_000)
+  })
+
   test('and names the same two options in the refusal', () => {
     const said = (source: string) => /options (\d+) and (\d+) of this \| can both start with (\S+),/.exec((refusal(() => fromRegex(source)) as RegexRefusal).message)?.slice(1)
     expect(said('(?:a|b|[ab])x')).toEqual(['1', '3', 'a'])
@@ -761,17 +815,20 @@ describe('the text a pattern writes out is bounded, as its nodes are', () => {
   // and the errors were the engine's own, not this library's.
   test('a pattern of exactly 16,000,000 characters of text is taken, and one more is not, by every route', () => {
     const exactly = 'x'.repeat(LIMITS.text)
+    // (messages and numbers are compared, never the patterns: a failure here must not print the text)
+    const said = (make: () => unknown) => (refusal(make) as Error | undefined)?.message ?? 'made'
     expect(textOf(pattern.text(exactly).node)).toBe(LIMITS.text)
     expect(textOf(fromJSON({ kind: 'literal', text: exactly }).node)).toBe(LIMITS.text)
-    expect(() => pattern.text(exactly + 'x')).toThrow(/\$: written out, this pattern holds more than 16000000 characters of text/)
-    expect(() => fromJSON({ kind: 'literal', text: exactly + 'x' })).toThrow(/\$: written out, this pattern holds more than 16000000 characters of text/)
+    const overAtDoor = '$: written out, this pattern holds more than 16000000 characters of text (a piece used in two places counts twice)'
+    expect(said(() => pattern.text(exactly + 'x'))).toBe(overAtDoor)
+    expect(said(() => fromJSON({ kind: 'literal', text: exactly + 'x' }))).toBe(overAtDoor)
     // a piece used in two places counts twice: sixteen uses of a million characters fit, seventeen do not
     const million = pattern.text('x'.repeat(1_000_000))
     const uses = (n: number) => Array.from({ length: n }, () => million)
     expect(textOf(pattern.oneOf(...uses(16)).node)).toBe(LIMITS.text)
-    expect(() => pattern.oneOf(...uses(17))).toThrow(/holds more than 16000000 characters of text \(a piece used in two places counts twice\)/)
-    expect(() => new Pattern(uses(17).map((p) => p.node))).toThrow(/a pattern written out holds at most 16000000 characters of text, and this one holds 17000000 /)
-    expect(() => fromJSON({ kind: 'sequence', items: uses(17).map((p) => p.node) })).toThrow(/holds more than 16000000 characters of text/)
+    expect(said(() => pattern.oneOf(...uses(17)))).toBe(overAtDoor)
+    expect(said(() => new Pattern(uses(17).map((p) => p.node)))).toBe('a pattern written out holds at most 16000000 characters of text, and this one holds 17000000 (a piece used in two places counts twice)')
+    expect(said(() => fromJSON({ kind: 'sequence', items: uses(17).map((p) => p.node) }))).toBe(overAtDoor)
     // the doubling that counting nodes did not catch: a hundred characters, in half a million nodes
     let p = pattern.text('0123456789'.repeat(10))
     for (let i = 0; i < 17; i++) p = pattern.oneOf(p, p)
@@ -808,6 +865,9 @@ describe('the text a pattern writes out is bounded, as its nodes are', () => {
     const hollow = new Proxy(new Array(LIMITS.text / 16 + 1), { get: (t, k, r) => (typeof k === 'string' && /^\d+$/.test(k) && reads++, Reflect.get(t, k, r)) })
     expect(() => fromJSON({ kind: 'chars', ranges: hollow })).toThrow(/\$\.ranges: 1000001 ranges, and a pattern holds at most 1000000/)
     expect(reads).toBe(0)
+    // exactly as many as a pattern may hold are read (here they merge into one)
+    const most = fromJSON({ kind: 'chars', ranges: Array.from({ length: LIMITS.text / 16 }, () => [97, 99]) })
+    expect([(most.node as Extract<Node, { kind: 'chars' }>).ranges, textOf(most.node)]).toEqual([[[97, 99]], 16])
   })
 
   // toCode() recognised a named piece (digit, restOfLine) by writing both out as JSON and
@@ -820,11 +880,34 @@ describe('the text a pattern writes out is bounded, as its nodes are', () => {
     for (let i = 1; i < 50; i++) labelled = pattern.group(labelled).describedAs(`level ${i}`)
     const comparing = work(() => labelled.toCode())
     expect(comparing.compared).toBeLessThan(50 * 200) // a few values a label, however much is inside it
+    expect(comparing.compared).toBeGreaterThan(50) // and it IS this comparison that is made, at every label
     const rebuilt = new Function('pattern', `return ${labelled.toCode()}`)(pattern) as Pattern
     expect(rebuilt.toJSON()).toEqual(labelled.toJSON())
+    // The same, counted by what is READ from the pattern, so that it holds however the comparison
+    // is made (writing the piece out as JSON reads all of it, and calls nothing of ours).
+    let reads = 0
+    const watched = new WeakMap<object, object>()
+    const watch = <T,>(value: T): T => {
+      if (typeof value !== 'object' || value === null) return value
+      let proxy = watched.get(value)
+      if (!proxy) watched.set(value, (proxy = new Proxy(value, { get: (t, k, r) => (reads++, watch(Reflect.get(t, k, r))) })))
+      return proxy as T
+    }
+    const items = 2_000
+    let plain: unknown = { kind: 'sequence', items: Array.from({ length: items }, () => ({ kind: 'anyChar' })) }
+    for (let i = 0; i < 50; i++) plain = { kind: 'describedAs', label: `level ${i}`, item: plain }
+    const written = toCode(watch(plain) as Node, NOUNS, { restOfLine: REST_OF_LINE, wordBoundary: WORD_BOUNDARY })
+    expect(written.length).toBeGreaterThan(items * 10)
+    expect(reads).toBeLessThan(items * 30) // about twenty reads an item to write it once; written out three times at every label was fifty times that
     // and the named pieces are still told
     expect(pattern.digit().letters().restOfLine().lineBreak().wordBoundary().toCode()).toBe('pattern.digit().letters().restOfLine().lineBreak().wordBoundary()')
     expect(fromJSON(JSON.parse(JSON.stringify(pattern.restOfLine().hexDigits(2)))).toCode()).toBe('pattern.restOfLine().hexDigits(2)')
+    // a piece that only BEGINS like a named one is not it: a line break and one option more
+    const nearly = pattern.oneOf('\r\n', '\n', '\r', 'x').describedAs('a line break')
+    expect(nearly.toCode()).not.toBe('pattern.lineBreak()')
+    expect((new Function('pattern', `return ${nearly.toCode()}`)(pattern) as Pattern).toJSON()).toEqual(nearly.toJSON())
+    const fewer = pattern.oneOf('\r\n', '\n').describedAs('a line break')
+    expect(fewer.toCode()).not.toBe('pattern.lineBreak()')
   })
 
   // A quoted string was built a character at a time. The same string, from slices.
@@ -922,6 +1005,12 @@ describe('the capture check keeps nothing on a node, and a name is handled a few
     expect(refused(seq(cap('n'), deep(cap('n'))))).toMatch(twiceN)
     expect(refused(seq(deep(cap('n')), cap('m'), cap('n')))).toMatch(twiceN)
     expect(refused(cap('n', seq(cap('m'), cap('n'))))).toMatch(twiceN)
+    // a name inside another capture, or under a label, is still kept: it clashes with a sibling's
+    expect(refused(seq(cap('a', cap('n')), cap('n')))).toMatch(twiceN)
+    expect(refused(seq(cap('n'), cap('a', seq(cap('b'), cap('n')))))).toMatch(twiceN)
+    expect(refused(seq({ kind: 'describedAs', label: 'x', item: cap('n') }, cap('n')))).toMatch(twiceN)
+    expect(refused(seq(cap('n'), { kind: 'describedAs', label: 'x', item: seq(cap('m'), cap('n')) }))).toMatch(twiceN)
+    expect(refused(seq({ kind: 'repeat', min: 0, max: 1, item: cap('n') }, cap('n')))).toMatch(twiceN)
     expect(refused(cap('n', deep(cap('n'))))).toMatch(twiceN)
     expect(refused(seq(either(cap('n'), cap('m')), cap('n')))).toMatch(twiceN)
     expect(refused(seq(either(cap('a'), cap('n')), either(cap('n'), cap('b'))))).toMatch(twiceN)
@@ -1370,14 +1459,16 @@ describe('translating a regex is a front end: linear, and capped', () => {
     // a group named like the number of a group with no name: two groups under one key, in a
     // sequence (both would be kept) or in a choice (the pattern would report the named one where
     // the regex's own group of that number is unset)
-    for (const [source, at] of [['(a)(?<$1>b)', 3], ['(?<$2>a)(b)', 0], ['(x)(a)(?<$2>b)', 6], ['(a)|(?<$1>b)', 4], ['(?:(a)|(?<$1>b))c', 7]] as const) {
+    const ten = '(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)'
+    for (const [source, at] of [['(a)(?<$1>b)', 3], ['(?<$2>a)(b)', 0], ['(x)(a)(?<$2>b)', 6], ['(a)|(?<$1>b)', 4], ['(?:(a)|(?<$1>b))c', 7], [`${ten}|(?<$10>k)`, 31], [`(?<$10>k)|${ten}`, 0]] as const) {
       const borrowed = refusal(() => fromRegex(source)) as RegexRefusal
       expect(borrowed).toBeInstanceOf(RegexRefusal)
-      expect([borrowed.code, borrowed.at, borrowed.message]).toEqual(['capture-name', at, expect.stringMatching(/^this group is named \$\d, which is what group \d, a group with no name, is called/)])
+      expect([borrowed.code, borrowed.at, borrowed.message]).toEqual(['capture-name', at, expect.stringMatching(/^this group is named \$\d+, which is what group \d+, a group with no name, is called/)])
     }
     // its own number, or the number of no group, is only a name
     expect(fromRegex('(?<$1>a)(b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
     expect(fromRegex('(?<$3>a)(b)').parse('ab').captures).toEqual({ $3: 'a', $2: 'b' })
+    expect(fromRegex(`${ten}(?<$1x>k)(?<$>l)(?<x$1>m)`).parse('abcdefghijklm').captures).toMatchObject({ $1: 'a', $10: 'j', $1x: 'k', $: 'l', x$1: 'm' })
     expect(fromRegex('(?<$1>a)(?<$2>b)').parse('ab').captures).toEqual({ $1: 'a', $2: 'b' })
     // the same name on two groups that can both match: refused, where the second one is
     const clash = refusal(() => fromRegex('(?<n>a)x(?<n>b)')) as RegexRefusal

@@ -119,8 +119,8 @@ export const LIMITS = Object.freeze({
   size: 1_000_000,
   /**
    * How much TEXT a pattern holds when written out, in characters, counted the same way: its
-   * literals, labels, names and delimiters, and 16 for each range of a character class (about
-   * what a range is in JSON). Nodes alone do not bound what is written: a million-character
+   * literals, labels, names and delimiters, 16 for each range of a character class (about what
+   * a range is in JSON) and 4 for each column width. Nodes alone do not bound what is written: a million-character
    * literal used in 400 options is 401 nodes and 400 million characters.
    */
   text: 16_000_000,
@@ -240,11 +240,11 @@ export function sealedMeta(x: unknown): Meta | undefined {
 
 /**
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
- * timed): widths, heights and sizes worked out, nodes read by `admit`, nodes visited by the
+ * timed): widths, heights, sizes and texts worked out, nodes read by `admit`, nodes visited by the
  * first-use checks, names handled by the capture check, regex nodes translated, nodes rebuilt
  * without their captures, values compared by `toCode()` to recognise a named piece.
  */
-export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0, stripped: 0, compared: 0 }
+export const counted = { widths: 0, heights: 0, sizes: 0, texts: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0, stripped: 0, compared: 0 }
 
 export function fixedWidth(node: Node): number | null {
   // Once per node: an option list asked its first option twice, so each level of nested choice
@@ -408,6 +408,7 @@ export function ownText(node: Node): number {
 export function textOf(node: Node): number {
   const m = metaOf(node)
   if (m.text !== undefined) return m.text
+  counted.texts++
   let n = ownText(node)
   for (const child of children(node)) n = Math.min(n + textOf(child), Number.MAX_SAFE_INTEGER)
   m.text = n
