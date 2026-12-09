@@ -2,7 +2,7 @@
 
 > Matching that reads like what it means: a fluent, declarative alternative to regular expressions.
 
-Version 0.1.0.
+Version 0.1.1.
 
 - Docs: https://pattern.tosijs.net/
 - Source: https://github.com/tonioloewald/tosijs-pattern

@@ -2,11 +2,18 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 A hardening release. 0.1.0 said a pattern could be accepted from someone you do not trust and
-run under a step budget. Three rounds of review found that the budget covered the engine's matching loop
-and nothing else: a pattern could make one step arbitrarily expensive, and reading a pattern,
-reporting a failure and building a replacement did work no step counted. This release makes the
-claim true and says exactly what it covers (DECISIONS.md, "What the budget covers").
+run under a step budget. Review found that the budget covered the engine's matching loop and
+nothing else: a pattern could make one step arbitrarily expensive, and reading a pattern,
+reporting a failure, describing it and building a replacement did work no step counted, some of
+it without bound. This release makes the claim true and says exactly what it covers
+(DECISIONS.md, "What the budget covers"). The aim is unchanged: the regex uses people actually
+have, made clearer and safe to run, under ceilings no sensible pattern meets.
+
+The library is 28.7 KB gzipped (0.1.0: 19.9 KB): the validator every pattern now passes, the
+limits, and the translator's accounting.
 
 ### Changed (breaking, towards the budget meaning what it says)
 

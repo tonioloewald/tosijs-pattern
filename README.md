@@ -186,8 +186,11 @@ translates a regex where it can prove the pattern equivalent and refuses it, wit
 where it cannot (two thirds of tjs-lang's own regexes translate; see
 [From regex](https://pattern.tosijs.net/from-regex/)). It is 0.x: names may still change, settled
 by measuring how well people and models read and write them. Since then: look-behind
-(`ifPrecededBy`, `wordBoundary()`), which lifts that to 84%. Next: linear search everywhere, a
-code-editing mode and CLI.
+(`ifPrecededBy`, `wordBoundary()`), which lifts that to 84%; and `0.1.1`, which makes the step
+budget mean what it says for a pattern you did not write (what a pattern may hold is bounded,
+and every way of making one is checked the same way: see the
+[changelog](https://github.com/tonioloewald/tosijs-pattern/blob/main/CHANGELOG.md)). Next:
+linear search everywhere, a code-editing mode and CLI.
 [CLAUDE.md](https://github.com/tonioloewald/tosijs-pattern/blob/main/CLAUDE.md) has the plan.
 
 ## Licence

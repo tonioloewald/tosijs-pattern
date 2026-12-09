@@ -1,41 +1,61 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1",
   "sizes": {
+    "dist/admit.d.ts": {
+      "raw": 1918,
+      "gz": 982
+    },
     "dist/chars.d.ts": {
-      "raw": 1841,
-      "gz": 865
+      "raw": 3144,
+      "gz": 1434
     },
     "dist/code.d.ts": {
-      "raw": 714,
-      "gz": 444
+      "raw": 1225,
+      "gz": 689
     },
     "dist/describe.d.ts": {
       "raw": 517,
-      "gz": 323
+      "gz": 328
     },
     "dist/engine.d.ts": {
-      "raw": 2453,
-      "gz": 1188
+      "raw": 3562,
+      "gz": 1652
+    },
+    "dist/error.d.ts": {
+      "raw": 183,
+      "gz": 162
     },
     "dist/index.d.ts": {
-      "raw": 335,
-      "gz": 201
+      "raw": 369,
+      "gz": 209
     },
     "dist/index.js": {
-      "raw": 80143,
-      "gz": 19866
+      "raw": 116816,
+      "gz": 28727
     },
     "dist/json.d.ts": {
-      "raw": 133,
-      "gz": 122
+      "raw": 95,
+      "gz": 99
     },
     "dist/nodes.d.ts": {
-      "raw": 4212,
-      "gz": 1757
+      "raw": 12244,
+      "gz": 4731
     },
     "dist/pattern.d.ts": {
-      "raw": 13354,
-      "gz": 4409
+      "raw": 15051,
+      "gz": 4992
+    },
+    "dist/regex/index.d.ts": {
+      "raw": 73,
+      "gz": 81
+    },
+    "dist/regex/parse.d.ts": {
+      "raw": 3838,
+      "gz": 1727
+    },
+    "dist/regex/translate.d.ts": {
+      "raw": 3759,
+      "gz": 1758
     }
   }
 }
