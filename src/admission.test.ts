@@ -426,9 +426,16 @@ describe('a pattern written out is bounded, and what is known about a node is ke
   // (a group name tested with `/^\$\d+$/`). Parsed, not searched for: a `/` is also division.
   test('there is no regular expression in the library', () => {
     const src = join(import.meta.dir)
-    // EVERY file under src that is not a test, whatever it is called and however deep
+    // EVERY file under src that is not a test, whatever it is called and however deep: the
+    // files git tracks, and any it does not track and does not ignore (a new file is checked
+    // before it is committed). An ignored file is nobody's source, and a checkout that has
+    // one is not a different library (a stale stub under src/docs failed this in one checkout).
     const under = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? under(join(dir, entry.name)) : [join(dir, entry.name)]))
-    const files = under(src).filter((f) => !f.endsWith('.test.ts'))
+    const listed = Bun.spawnSync(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '--', '.'], { cwd: src })
+    // with no git (an unpacked copy), every file there is
+    const all: string[] = listed.exitCode === 0 ? listed.stdout.toString().split('\n').filter(Boolean).map((f: string) => join(src, f)) : under(src)
+    expect(all.length).toBeGreaterThan(12)
+    const files = all.filter((f) => !f.endsWith('.test.ts'))
     expect(files.map((f) => f.slice(src.length + 1)).sort()).toEqual(['admit.ts', 'chars.ts', 'code.ts', 'describe.ts', 'engine.ts', 'error.ts', 'index.ts', 'json.ts', 'nodes.ts', 'pattern.ts', 'regex/index.ts', 'regex/parse.ts', 'regex/translate.ts'])
     // What reaches the host's regex engine: a literal, the constructor by name, the three string
     // methods that make a RegExp of a string, and the ways to get at any of them unseen
