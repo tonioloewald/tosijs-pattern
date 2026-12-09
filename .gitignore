@@ -12,3 +12,6 @@ demo/docs.json
 # Local dev TLS (bunx tosijs-dev-certs): a private key, never commit
 tls/
 docs.last-good
+
+# Lean build cache (formal/, on the lean-spec branch)
+.lake/
