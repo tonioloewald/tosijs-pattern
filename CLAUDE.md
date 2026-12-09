@@ -137,6 +137,12 @@ Built and verified:
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a
   fluent engineer would write.
 - The doc site builds clean; all 12 live examples run (`scripts/run-examples.ts`).
+- **0.1.1 is released** (npm, 2026-12-09, through `publish.yml`: run 48278421582, tagged
+  `v0.1.1` at `97405b0`; the published `dist/index.js` is byte for byte the local build). A
+  hardening release: one validator for every pattern (`src/admit.ts`), limits on what a pattern
+  may hold (`LIMITS`), and the step budget's coverage stated in DECISIONS.md, "What the budget
+  covers". Review: `reviews/0.1.1-pre-release.md`. 0.1.0 should not be used with patterns from
+  anyone you do not trust.
 - **0.1.0 is released** (npm, 2026-12-08, published by hand from `53a6886`, tagged `v0.1.0`;
   site deployed from the tag). From now on, release ONLY through `.github/workflows/publish.yml`
   (staged OIDC; the owner approves with 2FA on npmjs.com), once the npm Trusted Publisher names
