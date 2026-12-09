@@ -49,7 +49,7 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   if (sizeOf(node) > LIMITS.size)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern of more than ${LIMITS.size} nodes written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
   if (textOf(node) > LIMITS.text)
-    throw new RegexRefusal('too-large', 0, `this regex becomes a pattern holding more than ${LIMITS.text} characters of text written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers before long text, or write the pattern directly: .until(x)')
+    throw new RegexRefusal('too-large', 0, `this regex becomes a pattern holding more than ${LIMITS.text} characters of text written out (a \\b is nearly 400, and a lazy quantifier writes what follows it twice)`, 'Shorten it, or write the pattern directly')
   const made = new Pattern(node)
   // The checks a pattern gets when it is first used, made now: a regex is refused here, by the
   // translator and with a code, or the pattern it becomes can be used. (Any other plain error

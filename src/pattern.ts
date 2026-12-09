@@ -498,7 +498,7 @@ export class Pattern {
       if (!names.length) throw new PatternError(`${where}: name at least one column`)
       for (const n of names)
         if (typeof n !== 'string' || !isIdentifier(n))
-          throw new PatternError(`${where}: a column name is an identifier (not __proto__), got ${JSON.stringify(n)}`)
+          throw new PatternError(`${where}: a column name is an identifier (not __proto__), got ${shown(n)}`)
       for (const n of names) nameLength(where, n)
       if (new Set(names).size !== names.length) throw new PatternError(`${where}: a column name appears twice`)
       return names
@@ -552,7 +552,7 @@ export class Pattern {
   /** Records what the step just before matched, under `name`: `.digits(4).as('year')`. */
   as(name: string): Pattern {
     if (typeof name !== 'string' || !isIdentifier(name))
-      throw new PatternError(`as(): a name is an identifier (not __proto__), got ${JSON.stringify(name)}`)
+      throw new PatternError(`as(): a name is an identifier (not __proto__), got ${shown(name)}`)
     nameLength('as()', name)
     const last = this.steps.at(-1)
     if (!last) throw new PatternError(`as('${name}'): there is nothing before it to name`)
@@ -1063,8 +1063,21 @@ function amount(where: string, min?: number, max?: number): [number, number | nu
 
 const repeatNode = (item: Node, min: number, max: number | null): Node => ({ kind: 'repeat', item, min, max })
 
+/** A value in a message, by its start: a message never carries the whole of what it was given. */
+const shown = (v: unknown): string => (typeof v === 'string' ? JSON.stringify(v.length > 40 ? `${v.slice(0, 40)}…` : v) : v === null ? 'null' : typeof v)
+
+/**
+ * The longest range string read. Reading one makes a range for every character before they are
+ * merged, about 270 bytes a character, so a long one is refused before it is read (sixteen
+ * million characters took two seconds and 3 GB to be refused). A set that really has more ranges
+ * than this can be given as a node.
+ */
+const MAX_RANGE_STRING = 100_000
+
 function charsNode(spec: string, negated: boolean, where: string): Node {
   if (typeof spec !== 'string' || !spec) throw new PatternError(`${where}: give it at least one character`)
+  if (spec.length > MAX_RANGE_STRING)
+    throw new PatternError(`${where}: a range string of ${spec.length} characters, and one is at most ${MAX_RANGE_STRING}`)
   return {
     kind: 'chars',
     ranges: parseRangeString(spec),

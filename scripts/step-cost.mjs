@@ -29,8 +29,9 @@ const SMALL_HEAP = 64
  * What made the library HOLD a great deal at once, so that a process with a small heap was
  * killed with no error to catch. `fromRegex` kept a copy of a large set for every position of a
  * sequence (160 to 310 MB); the first use of a pattern kept a set of capture names on every
- * level (144 MB for the shape below, gigabytes for larger ones). Each runs in a Node of its own
- * with a small heap; the lane fails if one does not finish.
+ * level (144 MB for the shape below, gigabytes for larger ones); `toCode()` kept a list entry
+ * and a small string for every character it escaped (340 MB for four million). Each runs in a
+ * Node of its own with a small heap; the lane fails if one does not finish.
  */
 const apartFrom = (n, offset = 0) => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + (i + offset) * 2))
 const HELD = {
@@ -46,6 +47,7 @@ const HELD = {
     for (let i = 0; i < 190; i++) node = { kind: 'sequence', items: [node, { kind: 'anyChar' }] }
     lib.fromJSON(node).find('x', { maxSteps: 10 })
   },
+  'toCode of a literal of 4,000,000 apostrophes': (lib) => lib.pattern.text("'".repeat(4_000_000)).toCode().length,
   '20,000 captures under 190 captures, read and used once': (lib) => {
     let node = { kind: 'sequence', items: Array.from({ length: 20_000 }, (_, i) => ({ kind: 'capture', name: 'c' + i, item: { kind: 'anyChar' } })) }
     for (let i = 0; i < 190; i++) node = { kind: 'capture', name: 'w' + i, item: node }
@@ -130,6 +132,12 @@ async function measure(entry) {
         for (let i = 0; i < 20; i++) p.parse(text, { ...big, meter })
       }
     }),
+    prepared('a parse that keeps 480,000 captures', () => {
+      const p = fromJSON({ kind: 'sequence', items: Array.from({ length: 480_000 }, (_, i) => ({ kind: 'capture', name: 'c' + i, item: { kind: 'anyChar' } })) })
+      const text = 'x'.repeat(480_000)
+      p.parse(text, big) // the first use, with its checks, is not what is timed
+      return (meter) => p.parse(text, { ...big, meter })
+    }),
     run('a row separator that reuses one piece 16 levels deep, missing in every row', (meter) => {
       let q = pattern.text('a')
       for (let i = 0; i < 16; i++) q = pattern.oneOf(q, q)
@@ -178,6 +186,15 @@ async function measure(entry) {
       return p.describe().length + p.toCode().length + JSON.stringify(p).length
     }),
     run('toCode of a 16,000,000-character literal that needs escaping throughout', () => pattern.text("'\\\n".repeat(4_000_000)).toCode().length),
+    // Built a level at a time with `join`, the text was copied once a level: 2.9 s for this.
+    run('toCode and describe of 16,000,000 control characters 198 levels down, read through', () => {
+      let node = { kind: 'literal', text: '\u0001'.repeat(16_000_000) }
+      for (let i = 0; i < 198; i++) node = { kind: 'sequence', items: [node, { kind: 'anyChar' }] }
+      const p = fromJSON(node)
+      let sum = 0
+      for (const text of [p.toCode(), p.describe()]) for (let i = 0; i < text.length; i += 4096) sum += text.charCodeAt(i)
+      return sum
+    }),
     // toCode wrote the whole inside of every label as JSON, three times: over half a minute.
     run('toCode of 199 labels around 900,000 nodes', () => {
       let node = { kind: 'sequence', items: Array.from({ length: 900_000 }, () => ({ kind: 'anyChar' })) }

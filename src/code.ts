@@ -8,7 +8,7 @@
  *
  * Running the code gives the same pattern (a test holds every case to that).
  */
-import { counted, type Node, type Ranges } from './nodes'
+import { counted, glue, type Node, type Ranges } from './nodes'
 import { sameRanges, parseRangeString } from './chars'
 
 type Named = 'digit' | 'hexDigit' | 'letter' | 'lowercaseLetter' | 'uppercaseLetter' | 'wordChar' | 'whitespace' | 'blank' | 'anyChar' | 'lineBreak'
@@ -40,7 +40,7 @@ export function toCode(node: Node, nouns: Record<Named, Node>, pieces: Record<st
     return null
   }
 
-  const code = (n: Node): string => 'pattern' + (n.kind === 'sequence' ? n.items.map(step).join('') : step(n))
+  const code = (n: Node): string => 'pattern' + (n.kind === 'sequence' ? glue(n.items.map(step), '') : step(n))
   const arg = (n: Node): string => (n.kind === 'literal' && !n.caseless ? quote(n.text) : code(n))
 
   /** How many, as the plural methods take it: none is one or more, `(n)` exactly, `(m, n)`. */
@@ -73,7 +73,7 @@ export function toCode(node: Node, nouns: Record<Named, Node>, pieces: Record<st
       case 'sequence':
         return `.group(${code(n)})`
       case 'oneOf':
-        return `.oneOf(${n.options.map(arg).join(', ')})`
+        return `.oneOf(${glue(n.options.map(arg), ', ')})`
       case 'repeat': {
         const { item, min, max } = n
         if (min >= 1 || (min === 0 && max !== null && max > 1)) {
@@ -170,39 +170,78 @@ function same(a: unknown, b: unknown): boolean {
   return true
 }
 
+/** The code units of the hexadecimal digits. */
+const HEX = '0123456789abcdef'
+/** How many code units are gathered before they are made into a string. */
+const CHUNK = 8192
+/** A run of ordinary characters this long is taken as a slice of the text, not unit by unit. */
+const LONG_RUN = 256
+
 /**
- * A JavaScript single-quoted string. Built from slices of `s` between the characters that need
- * escaping, joined once (a character at a time, a long literal cost thirty bytes a character
- * until it was joined).
+ * A JavaScript single-quoted string.
+ *
+ * Text with nothing to escape is returned around the text itself. Otherwise the code units are
+ * written into a buffer and made into strings a chunk at a time: text that needs escaping
+ * throughout (sixteen million apostrophes) cost a list entry and a small string for every
+ * character when it was built from slices, over a gigabyte, and thirty bytes a character when
+ * it was built a character at a time.
  */
 export function quote(s: string): string {
-  const parts: string[] = []
+  let first = -1
+  for (let i = 0; i < s.length && first < 0; i++) if (escapes(s, i)) first = i
+  if (first < 0) return "'" + s + "'"
+  const parts: string[] = ["'"]
+  const buffer = new Uint16Array(CHUNK)
+  let used = 0
+  const flush = () => {
+    if (used) parts.push(String.fromCharCode.apply(null, buffer.subarray(0, used) as unknown as number[]))
+    used = 0
+  }
+  const put = (unit: number) => {
+    if (used === CHUNK) flush()
+    buffer[used++] = unit
+  }
+  /** The ordinary characters from `from` up to `to`. */
+  const plain = (from: number, to: number) => {
+    if (to - from >= LONG_RUN) {
+      flush()
+      parts.push(s.slice(from, to))
+    } else for (let k = from; k < to; k++) put(s.charCodeAt(k))
+  }
   let from = 0
-  for (let i = 0; i < s.length; i++) {
+  for (let i = first; i < s.length; i++) {
+    if (!escapes(s, i)) continue // (neither half of a whole pair is escaped)
     const c = s.charCodeAt(i)
-    let escaped: string | undefined
-    if (c === 0x27 || c === 0x5c) escaped = '\\' + s[i]
-    else if (c === 0x0a) escaped = '\\n'
-    else if (c === 0x0d) escaped = '\\r'
-    else if (c === 0x09) escaped = '\\t'
-    else if (c < 0x20 || c === 0x7f || c === 0x2028 || c === 0x2029) escaped = '\\u' + c.toString(16).padStart(4, '0')
-    else if (c >= 0xd800 && c <= 0xdfff) {
-      // half of a pair on its own is escaped; a whole pair is a character like any other
-      const next = s.charCodeAt(i + 1)
-      if (c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-        i++
-        continue
-      }
-      escaped = '\\u' + c.toString(16).padStart(4, '0')
-    }
-    if (escaped !== undefined) {
-      parts.push(s.slice(from, i), escaped)
-      from = i + 1
+    plain(from, i)
+    from = i + 1
+    put(0x5c)
+    if (c === 0x27 || c === 0x5c) put(c)
+    else if (c === 0x0a) put(0x6e)
+    else if (c === 0x0d) put(0x72)
+    else if (c === 0x09) put(0x74)
+    else {
+      put(0x75)
+      for (let shift = 12; shift >= 0; shift -= 4) put(HEX.charCodeAt((c >> shift) & 15))
     }
   }
-  if (from === 0) return "'" + s + "'"
-  parts.push(s.slice(from))
-  return "'" + parts.join('') + "'"
+  plain(from, s.length)
+  flush()
+  parts.push("'")
+  return parts.join('')
+}
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
+/**
+ * Whether the code unit at `i` has to be escaped: a quote, a backslash, a control character, a
+ * line or paragraph separator, or HALF of a surrogate pair on its own (the first half of a
+ * whole pair does not; `quote` steps over the second).
+ */
+function escapes(s: string, i: number): boolean {
+  const c = s.charCodeAt(i)
+  if (c === 0x27 || c === 0x5c || c < 0x20 || c === 0x7f || c === 0x2028 || c === 0x2029) return true
+  if (c < 0xd800 || c > 0xdfff) return false
+  if (c <= 0xdbff) return !isLow(s.charCodeAt(i + 1))
+  const before = i > 0 ? s.charCodeAt(i - 1) : 0
+  return !(before >= 0xd800 && before <= 0xdbff)
 }
 
 /** The author's own range string, when the label kept it (`one of a-f0-9`), else one built from the ranges. */

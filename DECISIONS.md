@@ -210,14 +210,21 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
    added to in place and never copied per level; a character class of sixteen ranges or more is
    searched as one flat table of numbers. The last two change no result and no step count, so
    no test can see their cost: `scripts/step-cost.mjs` is what holds them.
-6. **A failed check builds nothing.** Its message is built once per node, bounded in length, and
-   reused; a piece is described in full only when it is small (64 nodes written out) and named
-   by its kind otherwise. (Counted in `limits.test.ts`.) A failed `parse` finds its line and
-   column in one pass at about a nanosecond a character. `toCode()` tells a named piece
-   (`digit`, `restOfLine`) by its shape and stops at the first difference; it compared the JSON
-   of the two, the whole inside of every label written three times, so 199 labels around
-   900,000 nodes took over half a minute. A quoted string is built from slices, not a character
-   at a time.
+6. **A failed check builds nothing, and a message never carries the whole of what it is
+   about.** A failure's message is built once per node, bounded in length, and reused; a piece
+   is described only when it is small (64 nodes and 2,000 characters of text, written out), cut
+   at 300 characters, and named by its kind otherwise; a bad name is shown by its start. (One
+   literal of fifteen million characters in a look-behind made a refusal ninety million
+   characters long.) (Counted in `limits.test.ts`.) A failed `parse` finds its line and column
+   in one pass at about a nanosecond a character.
+   **The writers are linear in what they write.** `toCode()` tells a named piece (`digit`,
+   `restOfLine`) by its shape and stops at the first difference; it compared the JSON of the
+   two, the whole inside of every label written three times, so 199 labels around 900,000
+   nodes took over half a minute. `describe()` and `toCode()` put their pieces together by
+   concatenation, not `join`, which copied a long piece once for every level above it (three
+   seconds for the most text a pattern may hold, 198 levels down). A quoted string is written
+   into a buffer and made into strings a chunk at a time: a list entry and a small string for
+   every escaped character was 1.4 GB for sixteen million apostrophes.
 7. **What a call builds besides the match is steps too.** A replacement's output is charged a
    step a character. The replacement is a string or a function: anything else with a `length`
    ran the count backwards.
@@ -258,8 +265,9 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
 
 `scripts/step-cost.mjs` measures the hostile shapes, with a ceiling of 40 times a plain step and
 2 s to read a pattern. On 2026-12-09 a plain step was 23 ns on Node 22 and 30 ns on Bun 1.4, and
-the worst step cost 13 times that on Node (a 64-unit delimiter tested at every position: Node
-compares strings a unit at a time) and 4 times on Bun. Reading and first use of a 900,000-option
+the worst step cost 14 times that on Node and 7 times on Bun (a parse that keeps 480,000
+captures; a 64-unit delimiter tested at every position is 12 times on Node, which compares
+strings a unit at a time). Reading and first use of a 900,000-option
 choice took 0.4 to 0.8 s, and of 200,000 captures 0.2 to 0.3 s; the shapes that were exponential
 took a few milliseconds at most. Before: a 100,000-character delimiter cost 100 µs a step on
 Node, and 2 KB of nested choices did not finish.
@@ -280,16 +288,25 @@ What is NOT covered, and is the caller's:
   0.1.0 took 0.35 s and 7.7 s). Patterns are short. A host that lets untrusted code CALL the
   builder charges each call the number of steps in the chain it extends.
 - **The size of what it is given.** Reading is linear, not free. The largest patterns the
-  limits allow (a million nodes; 480,000 captures; 900,000 options; a class of a million
-  ranges) take 0.1 to 0.6 s to read and up to 0.2 s more on first use, and the pattern keeps
-  100 to 225 MB. A host that takes patterns as JSON text caps the text.
-- **`describe()` and `toCode()` of long text under deep nesting.** They build their answer a
-  level at a time, so text 199 levels down is copied 199 times: 0.4 s on Node for the most
-  text a pattern may hold. JSON has no such factor.
+  limits allow take up to half a second to read on Node and up to a second and a half on Bun
+  (a row of 1,700,000 column names; a million one-range classes take one second), and up to
+  0.2 s more on first use. The pattern then keeps up to 420 MB on Node and 580 MB on Bun (a
+  million classes; 40 to 200 MB for most shapes), and one that has failed keeps a message for
+  each node that failed, up to as much again. A host that takes patterns as JSON text caps the
+  text.
+- **How much the writers write.** `describe()`, `toCode()` and JSON are linear in their output,
+  and the output can be six times the text limit when every character needs an escape:
+  96 million characters for sixteen million control characters, which take 0.3 s to write and
+  0.4 s to read through, with up to 0.8 GB in use. A host that describes or saves patterns it
+  did not write caps their size first.
 - **What `fromRegex` holds while it works** is linear in the regex, and the constant is large:
-  up to about 3 KB for each character (99,000 `$` under the `m` flag: 285 MB), so the longest
-  regex allowed can need a few hundred megabytes. A host with less than that to spare takes
-  shorter regexes.
+  up to about 3 KB for each character, so the longest regex allowed can need half a gigabyte
+  (99,000 `$` under the `m` flag: 0.4 to 0.5 GB at peak on Node, 0.7 on Bun). A host with less
+  than that to spare takes shorter regexes.
+- **One builder call with a long argument.** `charIn` and its kin read a range string of up to
+  100,000 characters (about 270 bytes a character while it is read); `text` takes a literal up
+  to the text limit by reference. A host that lets untrusted code call the builder charges a
+  call for the length of what it is given.
 - **How many steps a translated regex takes.** A row of n lazy quantifiers becomes a pattern
   that tries 2^n ways (17 of them before twenty characters: eight million steps on a short
   input the regex matches at once). The budget stops it, as it did in 0.1.0; it is a property

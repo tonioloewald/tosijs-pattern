@@ -80,6 +80,9 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
+- **A range string is at most 100,000 characters** (`charIn`, `charsIn`, `charNotIn`,
+  `charsNotIn`). A longer one is refused before it is read; it took 270 bytes a character to
+  read, and a set with more ranges than that can be given as a node.
 - A refused pattern throws the same error object each time it is used.
 - **The engine it needs** is now stated: Node 16.9, Chrome 93, Firefox 92 or Safari 15.4, for
   `Object.hasOwn`, `Array.prototype.at` and `#field in object`. 0.1.0 used the first two as
@@ -89,9 +92,11 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - Messages say less at length. A parse error's message names up to 12 of the things it expected
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
-  bad template's "unclosed {" show the start of what was wrong, not all of it; a look-behind
-  refusal and a missing column separator describe a small piece and name a large one by its
-  kind ("and oneOf varies", "sequence before b").
+  bad template's "unclosed {" show the start of what was wrong, not all of it; `as()` and
+  `columns()` show the start of a bad name; a look-behind refusal and a missing column
+  separator describe a piece only if it is small (64 nodes and 2,000 characters of text), cut
+  at 300 characters, and name a larger one by its kind ("and oneOf varies", "sequence before
+  b").
 
 ### Fixed
 
@@ -119,8 +124,10 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   takes 0.1 s now and keeps nothing.
 - **`toCode()` of nested labels** compared a labelled piece with each named piece by writing
   both out as JSON: 199 labels around 900,000 nodes took over half a minute, in 0.1.0 as well.
-  It compares shapes and stops at the first difference. A quoted string is built from slices
-  of the text (it was a character at a time, thirty bytes a character until joined).
+  It compares shapes and stops at the first difference. A quoted string is written a chunk at
+  a time (it was a character at a time: thirty bytes a character until joined, so `toCode()`
+  of sixteen million characters needed a gigabyte). `describe()` and `toCode()` no longer copy
+  a long piece once for every level it is nested: that was three seconds, 198 levels down.
 - **Reading many patterns stays as fast as reading one.** What the library works out about a
   node is kept on the node, in a private field nothing outside the library can read or write,
   not in tables shared by every pattern in the process, which slow down on V8 once they hold a

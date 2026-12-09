@@ -14,7 +14,7 @@
  * not discovered by them.
  */
 import type { Node } from './nodes'
-import { capturing, fixedWidth, metaOf, sizeOf } from './nodes'
+import { capturing, fixedWidth, metaOf, sizeOf, textOf } from './nodes'
 import { inRanges, inTable, rangeTable, TABLE_FROM } from './chars'
 import { describe as describeNode } from './describe'
 
@@ -189,10 +189,18 @@ function widthOf(item: Node): number {
 /**
  * A node in a few words, for a message. A full description of a large pattern is as large as the
  * pattern written out (and one that reuses pieces is far larger than the pattern), so only a
- * small one is described; a large one is named by its kind.
+ * small one is described; a large one is named by its kind. Small in nodes AND in text: one
+ * literal of fifteen million characters is a single node, and its description was a message of
+ * ninety million.
  */
-export const brief = (node: Node): string => (sizeOf(node) <= BRIEF_NODES ? describeNode(node) : expectation(node))
+export function brief(node: Node): string {
+  if (sizeOf(node) > BRIEF_NODES || textOf(node) > BRIEF_TEXT) return expectation(node)
+  const said = describeNode(node)
+  return said.length > MESSAGE_MAX ? `${said.slice(0, MESSAGE_MAX)}…` : said
+}
 const BRIEF_NODES = 64
+/** A named class counts about thirty characters (its ranges and its two names), so 64 of them fit. */
+const BRIEF_TEXT = 2_000
 
 export function match(node: Node, ctx: Context, pos: number): Hit | null {
   step(ctx)

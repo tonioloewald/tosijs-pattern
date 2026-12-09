@@ -626,8 +626,31 @@ describe('the limits are exact, and the door says what it will not take', () => 
     }
     expect(sizeOf(chain(63).node)).toBe(64)
     const described = pattern.columns(['a', 'b'], { separatedBy: chain(63) }).parse('x')
-    // described in full (and then cut at 300 characters, as every expectation is)
+    // described (and cut at 300 characters, as every expectation is)
     expect(described.ok ? [] : described.error.expected).toEqual(['","', `${chain(63).describe().slice(0, 300)}…`])
+    // small in nodes is not enough: a piece is described only if its TEXT is small too
+    const wordy = pattern.text(',').text('x'.repeat(2_500))
+    const long = pattern.columns(['a', 'b'], { separatedBy: wordy }).parse('x')
+    expect(long.ok ? [] : long.error.expected).toEqual(['","', 'sequence before b'])
+    // a described piece is cut like any expectation, in a refusal from the builder too
+    const varying = pattern.oneOrMore(pattern.text('x'.repeat(1_500)))
+    expect((refusal(() => pattern.digit().ifPrecededBy(varying)) as Error).message.length).toBeLessThan(700)
+    // and no message carries the whole of what it was given
+    const huge = '\u0001'.repeat(1_000_000)
+    for (const failing of [
+      () => pattern.digit().ifPrecededBy(pattern.oneOrMore(pattern.text(huge))),
+      () => pattern.digit().as(huge),
+      () => pattern.columns([huge, 'b'], { separatedBy: ',' }),
+      () => pattern.columns([{ name: huge, width: 3 }]),
+      () => pattern.charIn('a'.repeat(100_001)),
+    ]) {
+      const e = refusal(failing) as Error
+      expect(e).toBeInstanceOf(PatternError)
+      expect(e.message.length).toBeLessThan(700)
+    }
+    // a range string is read up to 100,000 characters, and not past it
+    expect(pattern.charIn('a'.repeat(100_000)).matches('a')).toBe(true)
+    expect(() => pattern.charsNotIn('ab'.repeat(50_001))).toThrow(/charsNotIn\(\): a range string of 100002 characters, and one is at most 100000/)
     const named = pattern.columns(['a', 'b'], { separatedBy: chain(64) }).parse('x')
     expect(named.ok ? [] : named.error.expected).toEqual(['","', 'sequence before b'])
   })
@@ -833,6 +856,19 @@ describe('the text a pattern writes out is bounded, as its nodes are', () => {
     expect(checked).toBe(4_000)
     for (const s of pieces) expect(quote(s)).toBe(reference(s))
     expect(quote('plain text')).toBe("'plain text'")
+    // long text: escapes on both sides of every chunk of the buffer, a pair across one, runs
+    // just under and just over the length that is taken as a slice
+    const long: string[] = []
+    for (const n of [4_095, 4_096, 4_097, 8_191, 8_192, 8_193, 20_000]) long.push("'".repeat(n), '\u0001'.repeat(n), 'x'.repeat(n) + "'", "'" + 'x'.repeat(n))
+    for (let k = 8_180; k < 8_200; k++) long.push('a'.repeat(k) + '\ud83d\ude00' + "'" + 'b', "'".repeat(3) + 'a'.repeat(k) + '\ud83d' + 'b' + '\ude00')
+    for (const run of [254, 255, 256, 257, 600]) long.push(('x'.repeat(run) + '\n').repeat(40), '\t' + 'y'.repeat(run), 'y'.repeat(run) + '\t' + 'z'.repeat(run))
+    for (let round = 0; round < 30; round++) {
+      let s = ''
+      for (let n = 3_000 + Math.floor(next() * 9_000); n > 0; n--) s += next() < 0.7 ? 'q' : pieces[Math.floor(next() * pieces.length)]
+      long.push(s)
+    }
+    for (const s of long) if (quote(s) !== reference(s)) throw new Error(`quote differs on a string of ${s.length} starting ${JSON.stringify(s.slice(0, 30))}`)
+    expect(long.length).toBeGreaterThan(100)
   })
 })
 

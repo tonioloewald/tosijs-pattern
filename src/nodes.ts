@@ -368,6 +368,19 @@ export function sizeOf(node: Node): number {
 }
 
 /**
+ * The pieces with `separator` between them, by concatenation. `join` copies every piece into a
+ * new string, and `describe()` and `toCode()` build their answer a level at a time, so a long
+ * piece was copied once for every level above it (depth times text: three seconds for the most
+ * text a pattern may hold, 198 levels down). Concatenated, a piece is referred to until the
+ * whole is used, and copied once.
+ */
+export function glue(pieces: readonly string[], separator: string): string {
+  let out = ''
+  for (let i = 0; i < pieces.length; i++) out += i ? separator + pieces[i]! : pieces[i]!
+  return out
+}
+
+/**
  * The text a node holds itself (not its children's): every string in it, and `RANGE_TEXT` for
  * each range. Read from the node's own fields whatever its kind, so a kind added later is
  * counted without being listed here.

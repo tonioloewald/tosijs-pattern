@@ -5,7 +5,7 @@
  *   pattern.start().digits(3).text('-').digits(4).end().describe()
  *   → 'the start of the input, then exactly 3 digits, then "-", then exactly 4 digits, then the end of the input'
  */
-import type { Node } from './nodes'
+import { glue, type Node } from './nodes'
 import { rangeString } from './chars'
 
 const plural = (node: Node): string | null =>
@@ -36,11 +36,11 @@ export function describe(node: Node): string {
     case 'anyChar':
       return 'any character'
     case 'sequence':
-      return node.items.map(describe).join(', then ')
+      return glue(node.items.map(describe), ', then ')
     case 'oneOf':
       return node.options.length === 2
         ? `either ${group(node.options[0]!)} or ${group(node.options[1]!)}`
-        : `one of ${node.options.map(group).join(', ')}`
+        : `one of ${glue(node.options.map(group), ', ')}`
     case 'repeat': {
       const { min, max } = node
       const many = plural(node.item)
