@@ -212,18 +212,26 @@ The rules, each with the test or measurement that holds it (revised 2026-12-09):
    range of a set handled, each `first`, each part translated or stripped of its captures, each
    item a sequence is rebuilt from, the rest a lazy quantifier hands on, the sweep over an
    alternation's options. A test pins what a dozen small regexes are charged, so a place that
-   stops counting shows by name. The shapes found are fixed (that alternation takes 40 ms and
-   two units a character), and two are bounded another way:
+   stops counting shows by name. The shapes found are fixed (that alternation takes 40 to
+   100 ms and three units a character), and two are bounded another way:
    - optional items in a row whose first characters all differ, each adding to what may come
-     next, are stopped by the count (1,000 translate, 2,000 are refused, in about 0.2 s);
+     next, are stopped by the count (1,400 translate, 2,000 are refused, in about 40 ms);
    - a row of lazy quantifiers, each of which puts what follows a level deeper and writes it
-     twice, is refused on the way down at the depth no pattern may have (more than 17 in a row
-     are over the size limit in any case). It was exponential in 0.1.0, and cubic in the first
-     three rounds of this fix: 1,250 in a row took 25 s and 3 GB to refuse, because what was
-     stripped of its captures was copied again by each quantifier before it.
+     twice, is refused on the way down at the depth no pattern may have (17 to 19 in a row fit
+     the size limit, by kind, and 20 never do). It was exponential in 0.1.0, and cubic in the
+     first three rounds of this fix: 1,250 in a row took 25 s and 3 GB to refuse, because what
+     was stripped of its captures was copied again by each quantifier before it.
    The count also grows with nesting: a 90,000-character regex inside 40 nested repetitions
-   fits and inside 60 does not. Real regexes are nowhere near it: of 6,500 from a
-   `node_modules` tree, the most that any translating one needed was 2,638. Every refusal is a
+   fits and inside 43 does not. Real regexes are nowhere near it: of 6,500 from a
+   `node_modules` tree, the most that any translating one needed was 2,638.
+   **What it holds at once is bounded too, and was not.** What may come next is kept for every
+   position of a sequence, and was a copy of a set at each: 1,900 lookaheads before a class of
+   2,000 characters held 300 MB, 2,000 optional items 160 MB, and a Node with a 128 MB heap was
+   killed inside `fromRegex` with no error to catch. Sets are never changed once made, so a set
+   equal to the one it came from IS that one, and a union or an intersection reuses every
+   range that comes through unchanged. `scripts/step-cost.mjs` runs each of those regexes in a
+   Node with a 64 MB heap and fails if one does not finish (the most in use afterwards was
+   58 MB, for a 100,000-character regex). Every refusal is a
    `RegexRefusal` with a code, and `fromRegex` runs the checks a pattern gets on first use
    before it returns one, so a pattern it returns can be used (a test runs a list of awkward
    regexes through both). What the count does not see is not bounded by it: this rule was
@@ -254,8 +262,9 @@ What is NOT covered, and is the caller's:
   builder charges each call the number of steps in the chain it extends.
 - **The size of what it is given.** Reading is linear, not free: 0.2 to 0.5 microseconds a
   node, and about 250 bytes a node while it reads. It keeps 140 to 180 bytes a node once read
-  and 360 to 510 once the pattern has been used (the first-use checks remember their answer on
-  each node), so the largest pattern allowed takes up to half a second and half a gigabyte. A
+  and 450 to 770 once the pattern has been used (the first-use checks remember their answer on
+  each node, and a failed check its message), so the largest pattern allowed takes up to half
+  a second and up to three quarters of a gigabyte. A
   literal has no limit of its own. A host that takes patterns as JSON text caps the text.
 - **`describe()` and `toCode()` of long text under deep nesting.** They build their answer a
   level at a time, so a 20 MB literal 199 levels down is copied 199 times (a second on Node).

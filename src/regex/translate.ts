@@ -634,7 +634,11 @@ function capture(group: { name: string; at: number }, item: Node, inList: boolea
   return { kind: 'capture', name: group.name, item }
 }
 
-/** Once per node: a body inside nested lookarounds is stripped by each of them. */
+/**
+ * `n` without its captures, for the place a lazy quantifier's run stops (what follows it, tried
+ * there for a match and for nothing else). Remembered per node: each lazy quantifier before a
+ * piece asks for it again.
+ */
 function stripCaptures(n: Node): Node {
   // Nothing to strip: the node itself, not a copy of it. A copy of what was already stripped,
   // made again by each lazy quantifier before it, was cubic in a row of them.

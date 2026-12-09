@@ -69,7 +69,7 @@ The goals, as the owner stated them (2026-11-03), and the cards that serve each:
 ## Commands
 
 ```sh
-bun test                                   # the suite (342 tests)
+bun test                                   # the suite (345 tests)
 bun scripts/step-cost.mjs --node           # what a step and reading a pattern cost on hostile shapes
                                            #   (a lane, not a test; --node needs `bun run build:lib`)
 bunx tsc --noEmit                          # typecheck
@@ -129,7 +129,7 @@ Built and verified:
 - **Look-behind (2026-12-05, #3766)**: `ifPrecededBy`/`ifNotPrecededBy`/`wordBoundary()`. Fixed
   length only, refused otherwise at every entry point, so a check costs a constant of the
   pattern and searches stay linear (DECISIONS.md; work-counting tests, mutation-checked).
-- 342 tests. A guard test fails if a node kind is missing from the engine, `describe`,
+- 345 tests. A guard test fails if a node kind is missing from the engine, `describe`,
   `fromJSON` or `toCode`; every `toCode()` output is run and must rebuild the same pattern (and,
   for `fromRegex` output, agree with the regex). The semantics tests were mutation-checked: making repetition give back, or `oneOf`
   take the longest, turns 10 red. A differential corpus compares patterns with the regex a

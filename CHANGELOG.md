@@ -34,8 +34,7 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
     value as on, and `fromJSON` dropped whatever was not `true`;
   - a range written backwards (`[122, 97]`) is refused by both. In 0.1.0 `new Pattern` kept it,
     and it matched nothing, while `fromJSON` turned it round: JSON written by another program
-    with a pair backwards read in 0.1.0 and is refused now (0.1.0's own `toJSON()` never wrote
-    one);
+    with a pair backwards read in 0.1.0 and is refused now (nothing 0.1.0 built wrote one);
   - `repeat` needs its `max`, a number or `null`; a class needs a range; a sequence an item; a
     choice two options;
   - ranges are sorted and merged, fields the library does not know are dropped, defaults are
@@ -64,19 +63,26 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   wherever any capture is, with the same code: after something else in a lookahead
   (`(?=x(a*?))`, `(?=(a*?)b)`) or a repetition (`(?:x(a+?))+`), where 0.1.0 returned a pattern
   that threw on first use, and in a negative lookahead (`(?!x(a*?))a`), where 0.1.0 returned
-  one that worked and kept no capture. A regex with two groups that can both match under one
-  name (`(a)(?<$1>b)`: the unnamed group is `$1` too) was also returned and threw on first
-  use, and is refused with `capture-name`. More than 17 lazy quantifiers in a row are refused
-  in milliseconds (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and
-  2.7 GB). For a regex refused for more than one reason, the reason reported can differ from
-  0.1.0's.
+  one that worked and kept no capture. A long row of lazy quantifiers is refused in
+  milliseconds: each writes what follows it twice, so 17 to 19 in a row fit, by kind, and 20
+  never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
+  For a regex refused for more than one reason, the reason reported can differ from 0.1.0's.
+- **`fromRegex` and group names.** Two groups that can both match under one name
+  (`(?<n>a)(?<n>b)`, which is not a valid regex but is a valid string) were returned as a
+  pattern that threw on first use, and are refused with `capture-name`. So is a group NAMED
+  like the number of a group with no name (`(a)(?<$1>b)`, `(a)|(?<$1>b)`: the unnamed group is
+  `$1` too). In a sequence 0.1.0 returned a pattern that threw; in a choice it returned one
+  that reported the named group where the regex's own group 1 is unset. A group named for its
+  own number, or for no group's (`(?<$1>a)(b)`, `(?<$3>a)(b)`), is still only a name.
 - **A pattern is recognised by having been made by this library**, not by its prototype: an
   object that only looks like one is not accepted as a piece, and a subclass that overrides
   `node` does not change what the pattern runs.
 - A refused pattern throws the same error object each time it is used.
-- **The engine it needs.** The library now uses `#field in object`, so it needs Node 16.9,
-  Chrome 91, Firefox 90 or Safari 15 (0.1.0 ran on engines a little older). `package.json` says
-  so for Node (`engines`).
+- **The engine it needs** is now stated: Node 16.9, Chrome 93, Firefox 92 or Safari 15.4, for
+  `Object.hasOwn`, `Array.prototype.at` and `#field in object`. 0.1.0 used the first two as
+  well (in `.as()` and in a failed parse's message), so this is the floor it had, written down
+  in `package.json` (`engines`); only `#field in object` is new, and it is the oldest of the
+  three.
 - Messages say less at length. A parse error's message names up to 12 of the things it expected
   and counts the rest (`error.expected` still lists them all); a long literal or label is shown
   by its start, and any expectation is cut at 300 characters; `fromJSON`'s "unknown kind" and a
@@ -118,10 +124,13 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   pair of an alternation's options (a second for 5,000), joined their sets one at a time (25 to
   38 s for 20,000 options that do not merge), and looked at every character of a large set
   under the `i` flag each time the set appeared. The work it does is now counted, so a shape
-  that would be slow is refused (`too-large`) instead of run: 2,000 optional items in a row whose first
-  characters all differ, or a 90,000-character regex inside 60 nested repetitions. Of 6,500
-  regexes from real code, the most any that translates needed was 2,638 of the 4,000,000
-  allowed.
+  that would be slow is refused (`too-large`) instead of run: 2,000 optional items in a row
+  whose first characters all differ, or a 90,000-character regex inside 43 nested repetitions.
+  Of 6,500 regexes from real code, the most any that translates needed was 2,638 of the
+  4,000,000 allowed.
+- `fromRegex` held a copy of a set of characters for every position of a sequence: 300 MB for
+  1,900 lookaheads before a class of 2,000 characters, so a process with a small heap was
+  killed, with no error to catch. Sets are shared now, and those regexes run in a 64 MB heap.
 - `fromRegex` made a character class with no ranges for `[]` and for a lazy `[^]` (`[^]*?x`): a
   node no pattern may hold, whose JSON `fromJSON` refused and whose `toCode()` did not run. An
   empty class is now a piece that never matches, a lazy `[^]` is `until(x)`, and an option that
