@@ -28,7 +28,7 @@ import type { Node, Ranges } from '../nodes'
 import { complement as complementOf, meet, normalize, sameRanges, rangeString } from '../chars'
 import { NOUNS, WORD_BOUNDARY, Pattern, PatternBudgetError, clashingName } from '../pattern'
 import { isIdentifier } from '../chars'
-import { capturing, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf } from '../nodes'
+import { capturing, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, textOf } from '../nodes'
 import { parseRegex, RegexRefusal, spend, type RNode } from './parse'
 
 export { RegexRefusal, type RefusalCode } from './parse'
@@ -48,6 +48,8 @@ export function fromRegex(regex: { source: string; flags: string } | string, fla
   // them doubles the pattern each time: eighteen in 55 characters are over the size limit.
   if (sizeOf(node) > LIMITS.size)
     throw new RegexRefusal('too-large', 0, `this regex becomes a pattern of more than ${LIMITS.size} nodes written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers in a row, or write the pattern directly: .until(x)')
+  if (textOf(node) > LIMITS.text)
+    throw new RegexRefusal('too-large', 0, `this regex becomes a pattern holding more than ${LIMITS.text} characters of text written out (each lazy quantifier writes what follows it twice)`, 'Use fewer lazy quantifiers before long text, or write the pattern directly: .until(x)')
   const made = new Pattern(node)
   // The checks a pattern gets when it is first used, made now: a regex is refused here, by the
   // translator and with a code, or the pattern it becomes can be used. (Any other plain error

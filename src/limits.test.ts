@@ -159,7 +159,7 @@ describe('the caller can read what was spent', () => {
 
 describe('the limits are what the docs say, and cannot be moved', () => {
   test('the numbers', () => {
-    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100, depth: 200, size: 1_000_000 })
+    expect(LIMITS).toEqual({ delimiter: 64, quotes: 8, name: 100, depth: 200, size: 1_000_000, text: 16_000_000 })
     expect(Object.isFrozen(LIMITS)).toBe(true)
   })
   test('exactly at each limit is accepted, by the builder and by fromJSON', () => {

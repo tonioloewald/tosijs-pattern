@@ -16,7 +16,7 @@
  * Patterns are immutable values. Every method returns a new one; none has a side effect.
  */
 import type { Node, Ranges } from './nodes'
-import { children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot } from './nodes'
+import { capturing, children, counted, fixedWidth, heightOf, LIMITS, metaOf, sizeOf, slot, textOf } from './nodes'
 import { admitAll, adopt, sequenceOf } from './admit'
 import { PatternError } from './error'
 import { normalize, parseRangeString, WHITESPACE, isIdentifier } from './chars'
@@ -190,6 +190,10 @@ export class Pattern {
     if (this.#node && sizeOf(this.#node) > LIMITS.size)
       throw new PatternError(
         `a pattern written out is at most ${LIMITS.size} nodes, and this one is ${sizeOf(this.#node) >= Number.MAX_SAFE_INTEGER ? 'far more' : sizeOf(this.#node)} (a piece used in two places counts twice)`
+      )
+    if (this.#node && textOf(this.#node) > LIMITS.text)
+      throw new PatternError(
+        `a pattern written out holds at most ${LIMITS.text} characters of text, and this one holds ${textOf(this.#node) >= Number.MAX_SAFE_INTEGER ? 'far more' : textOf(this.#node)} (a piece used in two places counts twice)`
       )
     made.put(this, this.#node)
     Object.freeze(this)
@@ -877,21 +881,40 @@ function replace(input: string, matches: Match[], replacement: string | ((m: Mat
  *
  * Returns the names this node records in the current scope.
  */
-function checkCaptures(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
-  // Once per node in each context, so a sub-pattern used in many places is checked once.
-  const key = `${inList ? 1 : 0}${check ?? ''}`
-  const meta = metaOf(node)
-  const before = meta.captures?.get(key)
-  if (before) return before
-  const names = capturesIn(node, inList, check)
-  ;(meta.captures ??= new Map()).set(key, names)
-  return names
+/**
+ * The names `node` records in this context, in a set the CALLER OWNS (it may add to it), or null
+ * for none. Throws where a capture cannot be, or where two of one name would both be kept.
+ *
+ * Nothing is kept on a node. The set of names used to be remembered on every node, and each
+ * level above a capture held a copy of every name below it: 200,000 captures under 195 levels
+ * held 2.4 GB after one use, and a few more killed the process. A piece with no capture in it
+ * is not entered (`capturing`, worked out once per node); one that has captures is walked again
+ * for each place it is used, which the size limit bounds (a pattern written out is at most
+ * `LIMITS.size` nodes).
+ */
+function checkCaptures(node: Node, inList: boolean, check: string | null): Set<string> | null {
+  return capturing(node) ? capturesIn(node, inList, check) : null
 }
-const NO_NAMES: ReadonlySet<string> = new Set<string>()
+/**
+ * `more` added to `names` (either may be null), the smaller set poured into the larger so that
+ * a name is moved at most a few times however deep it lies. `apart` is true where both would be
+ * kept (a sequence): then a name in both is refused.
+ */
+function pour(names: Set<string> | null, more: Set<string> | null, apart: boolean): Set<string> | null {
+  if (!more) return names
+  if (!names) return more
+  const [small, large] = more.size <= names.size ? [more, names] : [names, more]
+  for (const name of small) {
+    counted.captureNames++
+    if (apart && large.has(name)) throw twice(name)
+    large.add(name)
+  }
+  return large
+}
 
-function capturesIn(node: Node, inList: boolean, check: string | null): ReadonlySet<string> {
+function capturesIn(node: Node, inList: boolean, check: string | null): Set<string> | null {
   counted.checkVisits++
-  const none = NO_NAMES
+  const none = null
   switch (node.kind) {
     case 'capture': {
       if (check)
@@ -903,7 +926,7 @@ function capturesIn(node: Node, inList: boolean, check: string | null): Readonly
           `.as('${node.name}') is inside a repetition or list, so each item gets one: capture the repetition to collect them, e.g. pattern.oneOrMore(…).as('${node.name}s')`
         )
       const item = node.item
-      let names: ReadonlySet<string>
+      let names: Set<string> | null
       // A repetition or list directly under a capture COLLECTS its items' captures (one entry
       // per item), so captures inside it are wanted, not lost, and each item is its own scope.
       if (item.kind === 'repeat' && item.max !== 1) {
@@ -914,7 +937,9 @@ function capturesIn(node: Node, inList: boolean, check: string | null): Readonly
         checkCaptures(item.separator, true, null)
         names = none
       } else names = checkCaptures(item, false, null)
-      return addName(names, node.name)
+      counted.captureNames++
+      if (names?.has(node.name)) throw twice(node.name)
+      return (names ?? new Set<string>()).add(node.name)
     }
     case 'repeat':
       // At most one (`optional`, `repeat(x, 1)`) is not a list: its captures are there or not.
@@ -944,20 +969,15 @@ function capturesIn(node: Node, inList: boolean, check: string | null): Readonly
       checkCaptures(node.item, inList, `${node.after ? 'startAfter' : 'startAt'}()'s target, which is skipped`)
       return none
     case 'sequence': {
-      // One set for the whole sequence (a copy per name made this quadratic in the names).
+      // Every item's names are kept, so a name in two of them is refused.
       let names: Set<string> | null = null
-      for (const item of node.items)
-        for (const name of checkCaptures(item, inList, check)) {
-          counted.captureNames++
-          if (names?.has(name)) throw twice(name)
-          ;(names ??= new Set()).add(name)
-        }
-      return names ?? none
+      for (const item of node.items) names = pour(names, checkCaptures(item, inList, check), true)
+      return names
     }
     case 'oneOf': {
-      const names = new Set<string>()
-      for (const option of node.options)
-        for (const name of checkCaptures(option, inList, check)) names.add(name)
+      // Only one option matches, so options may share a name.
+      let names: Set<string> | null = null
+      for (const option of node.options) names = pour(names, checkCaptures(option, inList, check), false)
       return names
     }
     case 'describedAs':
@@ -1023,11 +1043,6 @@ const twice = (name: string) => {
 /** The capture name, if `e` is the refusal of two captures of one name. */
 export const clashingName = (e: unknown): string | undefined => (typeof e === 'object' && e !== null ? clashes.get(e) : undefined)
 
-function addName(names: ReadonlySet<string>, name: string): ReadonlySet<string> {
-  if (names.has(name)) throw twice(name)
-  counted.captureNames += names.size + 1 // a copy: bounded by the depth limit, never per name of a sequence
-  return new Set(names).add(name)
-}
 
 
 // ── The pieces the chain is made of ─────────────────────────────────────────────────────────

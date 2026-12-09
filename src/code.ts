@@ -8,7 +8,7 @@
  *
  * Running the code gives the same pattern (a test holds every case to that).
  */
-import type { Node, Ranges } from './nodes'
+import { counted, type Node, type Ranges } from './nodes'
 import { sameRanges, parseRangeString } from './chars'
 
 type Named = 'digit' | 'hexDigit' | 'letter' | 'lowercaseLetter' | 'uppercaseLetter' | 'wordChar' | 'whitespace' | 'blank' | 'anyChar' | 'lineBreak'
@@ -29,13 +29,13 @@ const NAMES: Record<Named, [string | null, string]> = {
 
 export function toCode(node: Node, nouns: Record<Named, Node>, pieces: Record<string, Node> = {}): string {
   /** A named piece built from other nodes (`restOfLine`), recognised by its exact shape. */
-  const piece = (n: Node) => Object.keys(pieces).find((k) => JSON.stringify(pieces[k]) === JSON.stringify(n))
+  const piece = (n: Node) => Object.keys(pieces).find((k) => same(pieces[k], n))
   const named = (n: Node): Named | null => {
     for (const k of Object.keys(NAMES) as Named[]) {
       const m = nouns[k]
       if (n.kind === 'chars' && m.kind === 'chars') {
         if (!n.negated && sameRanges(n.ranges, m.ranges)) return k
-      } else if (n.kind === m.kind && JSON.stringify(n) === JSON.stringify(m)) return k
+      } else if (n.kind === m.kind && same(m, n)) return k
     }
     return null
   }
@@ -144,20 +144,65 @@ export function toCode(node: Node, nouns: Record<Named, Node>, pieces: Record<st
   return code(node)
 }
 
-/** A JavaScript single-quoted string. */
-function quote(s: string): string {
-  let out = "'"
-  for (const c of s) {
-    const cp = c.codePointAt(0)!
-    if (c === "'" || c === '\\') out += '\\' + c
-    else if (c === '\n') out += '\\n'
-    else if (c === '\r') out += '\\r'
-    else if (c === '\t') out += '\\t'
-    else if (cp < 0x20 || cp === 0x7f || (cp >= 0xd800 && cp <= 0xdfff) || cp === 0x2028 || cp === 0x2029)
-      out += '\\u' + cp.toString(16).padStart(4, '0')
-    else out += c
+/**
+ * Whether two nodes are the same shape: the same fields in the same order with the same values,
+ * all the way down. It stops at the first difference, so comparing a large node with a small
+ * known piece costs what the small one is. (This was two `JSON.stringify`s compared: the whole
+ * of a labelled piece written out three times at every label, so 199 labels around 900,000
+ * nodes took `toCode()` over half a minute.)
+ */
+function same(a: unknown, b: unknown): boolean {
+  counted.compared++
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false
+    return true
   }
-  return out + "'"
+  const keys = Object.keys(a)
+  const others = Object.keys(b)
+  if (keys.length !== others.length) return false
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!
+    if (k !== others[i] || !same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false
+  }
+  return true
+}
+
+/**
+ * A JavaScript single-quoted string. Built from slices of `s` between the characters that need
+ * escaping, joined once (a character at a time, a long literal cost thirty bytes a character
+ * until it was joined).
+ */
+export function quote(s: string): string {
+  const parts: string[] = []
+  let from = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    let escaped: string | undefined
+    if (c === 0x27 || c === 0x5c) escaped = '\\' + s[i]
+    else if (c === 0x0a) escaped = '\\n'
+    else if (c === 0x0d) escaped = '\\r'
+    else if (c === 0x09) escaped = '\\t'
+    else if (c < 0x20 || c === 0x7f || c === 0x2028 || c === 0x2029) escaped = '\\u' + c.toString(16).padStart(4, '0')
+    else if (c >= 0xd800 && c <= 0xdfff) {
+      // half of a pair on its own is escaped; a whole pair is a character like any other
+      const next = s.charCodeAt(i + 1)
+      if (c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        i++
+        continue
+      }
+      escaped = '\\u' + c.toString(16).padStart(4, '0')
+    }
+    if (escaped !== undefined) {
+      parts.push(s.slice(from, i), escaped)
+      from = i + 1
+    }
+  }
+  if (from === 0) return "'" + s + "'"
+  parts.push(s.slice(from))
+  return "'" + parts.join('') + "'"
 }
 
 /** The author's own range string, when the label kept it (`one of a-f0-9`), else one built from the ranges. */

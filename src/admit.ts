@@ -15,7 +15,7 @@
  * and no message quotes more than a little of the input.
  */
 import type { Node, Ranges } from './nodes'
-import { KINDS, LIMITS, children, counted, fixedWidth, heightOf, metaOf, sealedMeta, sizeOf } from './nodes'
+import { KINDS, LIMITS, RANGE_TEXT, children, counted, fixedWidth, heightOf, metaOf, ownText, sealedMeta, sizeOf, textOf } from './nodes'
 import { normalize, isIdentifier, rangeTable, TABLE_FROM } from './chars'
 import { PatternError } from './error'
 
@@ -30,17 +30,20 @@ function seal<T extends Node>(node: T): T {
   Object.freeze(node)
   m.sealed = true
   // Measured now, in one pass: its children were sealed, and so measured, before it.
-  if (m.height === undefined || m.size === undefined) {
+  if (m.height === undefined || m.size === undefined || m.text === undefined) {
     counted.heights++
     let height = 1
     let size = 1
+    let text = ownText(node)
     for (const child of children(node)) {
       const c = metaOf(child)
       height = Math.max(height, 1 + (c.height ?? heightOf(child)))
       size = Math.min(size + (c.size ?? sizeOf(child)), Number.MAX_SAFE_INTEGER)
+      text = Math.min(text + (c.text ?? textOf(child)), Number.MAX_SAFE_INTEGER)
     }
     m.height = height
     m.size = size
+    m.text = text
   }
   // A long character class gets its table now, so that no run has to build it.
   if (node.kind === 'chars' && node.ranges.length >= TABLE_FROM) m.table = rangeTable(node.ranges)
@@ -75,6 +78,8 @@ export function admit(json: unknown): Node {
 function written(n: Node, at: string): Node {
   if (sizeOf(n) > LIMITS.size)
     throw new PatternError(`${at}: written out, this pattern is more than ${LIMITS.size} nodes (a piece used in two places counts twice)`)
+  if (textOf(n) > LIMITS.text)
+    throw new PatternError(`${at}: written out, this pattern holds more than ${LIMITS.text} characters of text (a piece used in two places counts twice)`)
   return n
 }
 
@@ -93,7 +98,7 @@ export function admitAll(steps: readonly unknown[]): Node[] {
     // One of ours that fits is taken as it is, without a path being written for it: the builder
     // hands back every step so far each time it adds one.
     const known = sealedMeta(step) // sealed, so measured: `seal` does both
-    if (known && known.height! - 1 <= LIMITS.depth && known.size! <= LIMITS.size) {
+    if (known && known.height! - 1 <= LIMITS.depth && known.size! <= LIMITS.size && known.text! <= LIMITS.text) {
       out.push(step as Node)
       continue
     }
@@ -196,6 +201,8 @@ function read(o: Record<string, unknown>, at: string, depth: number, seen: Seen)
       const givenRanges = o.ranges
       const count = Array.isArray(givenRanges) ? givenRanges.length : 0
       if (count === 0) throw new PatternError(`${at}.ranges: expected a non-empty list of [from, to] pairs`)
+      // refused before they are read: more ranges than a whole pattern may hold as text
+      if (count * RANGE_TEXT > LIMITS.text) throw new PatternError(`${at}.ranges: ${count} ranges, and a pattern holds at most ${LIMITS.text / RANGE_TEXT}`)
       const code = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0x10ffff
       const ranges: Ranges = []
       for (let i = 0; i < count; i++) {

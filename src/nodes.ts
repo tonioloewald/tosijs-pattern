@@ -113,10 +113,20 @@ export const LIMITS = Object.freeze({
   depth: 200,
   /**
    * How many nodes a pattern is when written out as a tree, a piece used in two places counted
-   * twice. `describe()`, `toCode()` and JSON all write it out, so this is what bounds them.
+   * twice. `describe()`, `toCode()` and JSON all write it out, and any walk of a pattern that
+   * does not remember what it has seen visits this many nodes at most.
    */
   size: 1_000_000,
+  /**
+   * How much TEXT a pattern holds when written out, in characters, counted the same way: its
+   * literals, labels, names and delimiters, and 16 for each range of a character class (about
+   * what a range is in JSON). Nodes alone do not bound what is written: a million-character
+   * literal used in 400 options is 401 nodes and 400 million characters.
+   */
+  text: 16_000_000,
 })
+/** What one range of a character class counts as, in characters of text. */
+export const RANGE_TEXT = 16
 
 export const KINDS: readonly Kind[] = [
   'literal',
@@ -172,11 +182,10 @@ export interface Meta {
   sealed?: true
   height?: number
   size?: number
+  text?: number
   widthKnown?: true
   width?: number | null
   capturing?: boolean
-  /** The capture check's answer, per context it was asked in. */
-  captures?: Map<string, ReadonlySet<string>>
   skipsFirst?: true
   skipsLater?: true
   messages?: Map<string | number, string>
@@ -233,9 +242,9 @@ export function sealedMeta(x: unknown): Meta | undefined {
  * Work done reading and checking patterns, COUNTED so tests can hold it linear (it is never
  * timed): widths, heights and sizes worked out, nodes read by `admit`, nodes visited by the
  * first-use checks, names handled by the capture check, regex nodes translated, nodes rebuilt
- * without their captures.
+ * without their captures, values compared by `toCode()` to recognise a named piece.
  */
-export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0, stripped: 0 }
+export const counted = { widths: 0, heights: 0, sizes: 0, nodesRead: 0, checkVisits: 0, captureNames: 0, translated: 0, stripped: 0, compared: 0 }
 
 export function fixedWidth(node: Node): number | null {
   // Once per node: an option list asked its first option twice, so each level of nested choice
@@ -355,6 +364,40 @@ export function sizeOf(node: Node): number {
   let n = 1
   for (const child of children(node)) n = Math.min(n + sizeOf(child), Number.MAX_SAFE_INTEGER)
   m.size = n
+  return n
+}
+
+/**
+ * The text a node holds itself (not its children's): every string in it, and `RANGE_TEXT` for
+ * each range. Read from the node's own fields whatever its kind, so a kind added later is
+ * counted without being listed here.
+ */
+export function ownText(node: Node): number {
+  let n = 0
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'kind') continue
+    if (typeof value === 'string') n += value.length
+    else if (Array.isArray(value))
+      for (const x of value) {
+        if (typeof x === 'string') n += x.length
+        else if (Array.isArray(x)) n += RANGE_TEXT
+        else if (typeof x !== 'object') n += 4 // a number: a column's width
+        else break // a list of nodes: they are counted as children
+      }
+  }
+  return n
+}
+
+/**
+ * How much text a node's tree is when WRITTEN OUT: as `sizeOf`, in characters. Once per node; it
+ * stops counting past the largest exact integer.
+ */
+export function textOf(node: Node): number {
+  const m = metaOf(node)
+  if (m.text !== undefined) return m.text
+  let n = ownText(node)
+  for (const child of children(node)) n = Math.min(n + textOf(child), Number.MAX_SAFE_INTEGER)
+  m.text = n
   return n
 }
 

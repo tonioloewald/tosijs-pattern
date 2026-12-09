@@ -13,12 +13,15 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
 - **What a pattern may hold is bounded** (`LIMITS`, exported from the package and frozen). A
   delimiter (a quote, an opening or closing delimiter, an escape) is at most 64 UTF-16 code
   units; `balanced` skips at most 8 quote characters; a capture or column name is at most 100; a
-  pattern nests at most 200 deep, and written out is at most 1,000,000 nodes, a piece used in
-  two places counted twice. `p = pattern.oneOf(p, p)` doubles that each time, and the nineteenth
-  is refused: such a pattern could be run and could not be described or saved. The cost is
-  real: a grammar unrolled by reusing a piece (a JSON-like value 16 levels deep, which 0.1.0
-  built) is refused, and so is a choice of more than a million options. Every way of making a
-  pattern holds to the same five, so whatever is made reads back from its own JSON. Match a
+  pattern nests at most 200 deep, and written out is at most 1,000,000 nodes and 16,000,000
+  characters of text, a piece used in two places counted twice in both. `p = pattern.oneOf(p, p)`
+  doubles them each time, and the nineteenth is refused: such a pattern could be run and could
+  not be described or saved. Text is every string in the pattern (so one literal is at most
+  16,000,000 characters, where it had no limit) and sixteen for each range of a character
+  class. The cost is real: a grammar unrolled by reusing a piece (a JSON-like value 16 levels
+  deep, which 0.1.0 built) is refused, and so are a choice of more than a million options and a
+  long literal used many times over. Every way of making a pattern holds to the same six, so
+  whatever is made reads back from its own JSON. Match a
   longer marker as text, which is charged by its length: `pattern.text(open)…until(close)`.
 - **Every pattern comes in by one door.** `new Pattern(node)` now reads and validates what it is
   given exactly as `fromJSON` does, and is built from what the validator returns: a node of the
@@ -63,9 +66,9 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   wherever any capture is, with the same code: after something else in a lookahead
   (`(?=x(a*?))`, `(?=(a*?)b)`) or a repetition (`(?:x(a+?))+`), where 0.1.0 returned a pattern
   that threw on first use, and in a negative lookahead (`(?!x(a*?))a`), where 0.1.0 returned
-  one that worked and kept no capture. A long row of lazy quantifiers is refused in
-  milliseconds: each writes what follows it twice, so 17 to 19 in a row fit, by kind, and 20
-  never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
+  one that worked and kept no capture. A long row of lazy quantifiers is refused in at
+  most a fifth of a second: each writes what follows it twice, so 17 to 19 in a row fit, by
+  kind, and 20 never do (0.1.0 took time and memory that doubled with each: 22 in a row, 2 s and 2.7 GB).
   For a regex refused for more than one reason, the reason reported can differ from 0.1.0's.
 - **`fromRegex` and group names.** Two groups that can both match under one name
   (`(?<n>a)(?<n>b)`, which is not a valid regex but is a valid string) were returned as a
@@ -109,6 +112,15 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   nested choices (about 2 KB of JSON took hours in `fromJSON`) and for a sub-pattern used in two
   places at each level (`p = pattern.oneOf(p, p)`), and quadratic in a sequence's captures. A
   pattern that contains itself is refused.
+- **The first use of a pattern keeps nothing but the pattern.** The check that two captures of
+  one name are not both recorded remembered a set of names on every node, a copy at each level
+  of nesting: 200,000 captures under 195 levels took 2 s and held 2.4 GB, and 370,000 killed
+  Node. (0.1.0 kept nothing, and was slower still: 20,000 did not finish in three minutes.) It
+  takes 0.1 s now and keeps nothing.
+- **`toCode()` of nested labels** compared a labelled piece with each named piece by writing
+  both out as JSON: 199 labels around 900,000 nodes took over half a minute, in 0.1.0 as well.
+  It compares shapes and stops at the first difference. A quoted string is built from slices
+  of the text (it was a character at a time, thirty bytes a character until joined).
 - **Reading many patterns stays as fast as reading one.** What the library works out about a
   node is kept on the node, in a private field nothing outside the library can read or write,
   not in tables shared by every pattern in the process, which slow down on V8 once they hold a
@@ -126,7 +138,7 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   under the `i` flag each time the set appeared. The work it does is now counted, so a shape
   that would be slow is refused (`too-large`) instead of run: 2,000 optional items in a row
   whose first characters all differ, or a 90,000-character regex inside 43 nested repetitions.
-  Of 6,500 regexes from real code, the most any that translates needed was 2,638 of the
+  Of 6,500 regexes from real code, the most any that translates needed was 3,499 of the
   4,000,000 allowed.
 - `fromRegex` held a copy of a set of characters for every position of a sequence: 300 MB for
   1,900 lookaheads before a class of 2,000 characters, so a process with a small heap was
@@ -145,7 +157,7 @@ claim true and says exactly what it covers (DECISIONS.md, "What the budget cover
   steps; `matches`, `find`, `findAll`, `occursIn`, `replaceFirst`, `replaceAll` and `split` did
   not, so a caller that bills for work could not. A meter the call could not add to is refused
   before the call runs.
-- `LIMITS`: the five numbers above.
+- `LIMITS`: the six numbers above.
 - `scripts/step-cost.mjs`: what a step costs, and what reading a pattern costs, on the hostile
   shapes the reviews found, on Bun and on Node.
 
